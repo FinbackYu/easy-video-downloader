@@ -68,7 +68,7 @@ Choose option `1`, then paste the directory containing `yt-dlp.exe` and `ffmpeg.
 
 If the two programs are stored in different locations, the app asks for the missing program separately. Both executables are tested before their locations are saved.
 
-The app also looks for `deno.exe` (version 2.3.0 or newer) in the same folder, beside `yt-dlp.exe`, and on the Windows `PATH`. If none is found, it offers to download Deno into `%LOCALAPPDATA%\EasyVideoDownloader\tools`. See [JavaScript runtime](#javascript-runtime) below.
+The app also looks for `deno.exe` (version 2.3.0 or newer) in the same folder, beside `yt-dlp.exe`, in neighbouring folders whose name starts with `deno` (such as `C:\Tools\deno` next to `C:\Tools\yt-dlp`), and on the Windows `PATH`. If none is found, it offers to download Deno into `%LOCALAPPDATA%\EasyVideoDownloader\tools`. See [JavaScript runtime](#javascript-runtime) below.
 
 ### Install the tools automatically
 

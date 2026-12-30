@@ -299,9 +299,9 @@ function Get-ExistingTools {
         throw "FFmpeg could not run: $ffmpegPath"
     }
 
-    # Deno is optional here: if it is not in this folder, beside yt-dlp.exe or
+    # Deno is optional here: if it is not in this folder, near yt-dlp.exe or
     # on PATH, the next setup step offers to install it.
-    $denoPath = Find-JavaScriptRuntime -Directories @($directory, (Split-Path -Parent $ytDlpPath))
+    $denoPath = Find-JavaScriptRuntime -Directories (@($directory) + @(Get-DenoSearchDirectories $ytDlpPath))
 
     return [pscustomobject]@{
         YtDlpPath  = $ytDlpPath
@@ -419,6 +419,22 @@ function Test-JavaScriptRuntime {
     }
 }
 
+function Get-DenoSearchDirectories {
+    param([Parameter(Mandatory = $true)][string]$YtDlpPath)
+
+    # Tools are often kept side by side, such as C:\Tools\yt-dlp and
+    # C:\Tools\deno. Only neighbours whose name starts with "deno" are
+    # searched, so a large parent folder is never scanned.
+    $ytDlpDirectory = Split-Path -Parent $YtDlpPath
+    $directories = @($ytDlpDirectory)
+    $parent = if ($ytDlpDirectory) { Split-Path -Parent $ytDlpDirectory } else { $null }
+    if ($parent) {
+        $directories += @(Get-ChildItem -LiteralPath $parent -Filter 'deno*' -Directory -ErrorAction SilentlyContinue |
+            ForEach-Object { $_.FullName })
+    }
+    return $directories
+}
+
 function Find-JavaScriptRuntime {
     param([string[]]$Directories)
 
@@ -488,7 +504,7 @@ function Resolve-JavaScriptRuntime {
         return $CandidatePath
     }
 
-    $found = Find-JavaScriptRuntime -Directories @((Split-Path -Parent $YtDlpPath))
+    $found = Find-JavaScriptRuntime -Directories @(Get-DenoSearchDirectories $YtDlpPath)
     if ($found) {
         Write-Status "JavaScript runtime found: $found" 'Success'
         return $found
@@ -1167,6 +1183,17 @@ function Invoke-SelfTest {
     if ((ConvertFrom-DenoVersionText 'deno 1.46.3 (stable, release, x86_64-pc-windows-msvc)') -ge $script:MinimumDenoVersion) { throw 'Self-test failed: an old Deno version was accepted.' }
     if ($null -ne (ConvertFrom-DenoVersionText 'not deno output')) { throw 'Self-test failed: unrelated text was read as a Deno version.' }
     if (Test-JavaScriptRuntime (Join-Path $tempRoot 'missing-deno.exe')) { throw 'Self-test failed: a missing Deno was accepted.' }
+
+    # Deno is looked for beside yt-dlp's folder, but not in unrelated folders.
+    $toolsRoot = New-AppTempDirectory
+    try {
+        foreach ($name in @('yt-dlp', 'deno', 'other')) { $null = New-Item -ItemType Directory -Path (Join-Path $toolsRoot $name) }
+        $searched = @(Get-DenoSearchDirectories (Join-Path (Join-Path $toolsRoot 'yt-dlp') 'yt-dlp.exe') | ForEach-Object { Split-Path -Leaf $_ })
+        if (($searched -join ',') -ne 'yt-dlp,deno') { throw "Self-test failed: unexpected Deno search folders '$($searched -join ',')'." }
+    } finally {
+        Remove-AppTempDirectoryQuietly $toolsRoot
+    }
+    if (@(Get-DenoSearchDirectories 'C:\yt-dlp.exe').Count -ne 1) { throw 'Self-test failed: yt-dlp in a drive root was not handled.' }
 
     $withDeno = [pscustomobject]@{ DenoPath = 'C:\Tools\Easy Video\deno.exe' }
     $runtimeArguments = @(Get-JavaScriptRuntimeArguments $withDeno)
