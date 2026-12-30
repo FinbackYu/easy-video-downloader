@@ -224,7 +224,7 @@ private struct VideoCardView: View {
                     ThumbnailImageView(
                         url: FormatLogic.thumbnailURL(for: video),
                         fallbackURLs: Array(FormatLogic.thumbnailCandidateURLs(for: video).dropFirst()),
-                        proxy: viewModel.settings.proxyURLString
+                        proxy: viewModel.settings.proxyConfig
                     )
                     VStack(alignment: .leading, spacing: 6) {
                         Text(video.title ?? "未命名视频")
@@ -258,7 +258,7 @@ private struct VideoCardView: View {
                     .pickerStyle(.menu)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .disabled(!viewModel.canDownload)
-                    .onChange(of: viewModel.selectedQualityID) { _, _ in
+                    .onValueChange(viewModel.selectedQualityID) { _ in
                         viewModel.clearExactFormatSelection()
                     }
                 }
@@ -529,7 +529,7 @@ private struct BottomBarView: View {
 struct ThumbnailImageView: View {
     let url: URL?
     var fallbackURLs: [URL] = []
-    let proxy: String
+    let proxy: ProxyConfig
     @State private var image: NSImage?
 
     var body: some View {
@@ -547,7 +547,7 @@ struct ThumbnailImageView: View {
         }
         .frame(width: 176, height: 99)
         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .task(id: "\(fallbackURLs.map(\.absoluteString).joined(separator: ","))|\(url?.absoluteString ?? "")|\(proxy)") {
+        .task(id: "\(fallbackURLs.map(\.absoluteString).joined(separator: ","))|\(url?.absoluteString ?? "")|\(proxy.mode.rawValue)|\(proxy.manualURL)") {
             image = await ThumbnailLoader.loadImage(url: url, fallbackURLs: fallbackURLs, proxy: proxy)
         }
     }

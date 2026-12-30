@@ -292,6 +292,58 @@ public enum ProcessRunner {
         )
     }
 
+    public static func runToFile(
+        executableURL: URL,
+        arguments: [String],
+        outputFileURL: URL,
+        environment: [String: String]? = nil,
+        timeout: TimeInterval? = nil
+    ) async throws -> ProcessResult {
+        try? FileManager.default.removeItem(at: outputFileURL)
+        guard FileManager.default.createFile(atPath: outputFileURL.path, contents: nil) else {
+            throw ProcessRunnerError.launchFailed("无法创建输出文件：\(outputFileURL.path)")
+        }
+        let outputHandle = try FileHandle(forWritingTo: outputFileURL)
+        defer { try? outputHandle.close() }
+
+        let process = makeProcess(executableURL: executableURL, arguments: arguments, environment: environment, currentDirectoryURL: nil)
+        let stderrPipe = Pipe()
+        process.standardOutput = outputHandle
+        process.standardError = stderrPipe
+
+        do {
+            try process.run()
+        } catch {
+            throw ProcessRunnerError.launchFailed("\(executableURL.lastPathComponent) — \(error.localizedDescription)")
+        }
+
+        ActiveProcessRegistry.shared.add(process)
+        defer { ActiveProcessRegistry.shared.remove(process) }
+
+        let errTask = Task.detached(priority: .userInitiated) {
+            stderrPipe.fileHandleForReading.readDataToEndOfFile()
+        }
+
+        do {
+            try await waitForExit(process, timeout: timeout)
+        } catch {
+            if process.isRunning {
+                let pid = process.processIdentifier
+                ProcessTreeKiller.terminateTree(rootPID: pid, gracePeriod: 0.3)
+            }
+            await waitUntilStoppedIgnoringCancellation(process, limit: 4.0)
+            _ = await errTask.value
+            throw error
+        }
+
+        let errData = await errTask.value
+        return ProcessResult(
+            exitCode: process.terminationReason == .exit ? process.terminationStatus : -process.terminationStatus,
+            stdout: "",
+            stderr: String(decoding: errData, as: UTF8.self)
+        )
+    }
+
     public static func terminateAllActiveProcesses() {
         ActiveProcessRegistry.shared.terminateAll()
     }

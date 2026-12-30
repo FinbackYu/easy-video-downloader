@@ -114,7 +114,7 @@ public final class AppViewModel: ObservableObject {
 
     public func installMissingTools() {
         guard !isBusy, !isUpdatingTools else { return }
-        let proxy = settings.proxyURLString
+        let proxy = settings.proxyConfig
         let current = setup
 
         isBusy = true
@@ -166,7 +166,7 @@ public final class AppViewModel: ObservableObject {
         progressDetail = ""
         progressStatus = "正在所选文件夹中查找并验证工具…"
         let current = setup
-        let proxy = settings.proxyURLString
+        let proxy = settings.proxyConfig
 
         actionTask = Task { [weak self] in
             guard let self else { return }
@@ -403,7 +403,7 @@ public final class AppViewModel: ObservableObject {
         isUpdatingTools = true
         toolStatusText = "正在检查工具更新…"
         let current = setup
-        let proxy = settings.proxyURLString
+        let proxy = settings.proxyConfig
 
         Task { [weak self] in
             guard let self else { return }
@@ -428,9 +428,19 @@ public final class AppViewModel: ObservableObject {
         }
     }
 
-    public func updateProxy(_ draft: String) -> Bool {
-        guard ProxySupport.isValid(draft) else { return false }
-        settings.proxyURLString = ProxySupport.normalized(draft)
+    public func updateProxy(mode: ProxyMode, manualURL: String) -> Bool {
+        let trimmed = manualURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        if mode == .manual {
+            let normalized = ProxySupport.normalized(trimmed)
+            guard !normalized.isEmpty, ProxySupport.isValid(normalized) else { return false }
+            settings.proxyMode = mode
+            settings.proxyURLString = normalized
+        } else {
+            settings.proxyMode = mode
+            if !trimmed.isEmpty, ProxySupport.isValid(trimmed) {
+                settings.proxyURLString = ProxySupport.normalized(trimmed)
+            }
+        }
         saveSettingsQuietly()
         return true
     }
@@ -447,7 +457,7 @@ public final class AppViewModel: ObservableObject {
     }
 
     private func currentToolConfiguration() -> ToolConfiguration {
-        setup.configuration(downloadDirectory: settings.downloadDirectory, proxyURLString: settings.proxyURLString)
+        setup.configuration(downloadDirectory: settings.downloadDirectory, proxy: settings.proxyConfig)
     }
 
     private func applyPaths(from snapshot: ToolSetupSnapshot) {

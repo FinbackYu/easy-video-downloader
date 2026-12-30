@@ -6,6 +6,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var ffprobePath: String
     public var denoPath: String
     public var downloadDirectory: String
+    public var proxyMode: ProxyMode
     public var proxyURLString: String
 
     public init(
@@ -14,6 +15,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         ffprobePath: String = "",
         denoPath: String = "",
         downloadDirectory: String = "",
+        proxyMode: ProxyMode = .system,
         proxyURLString: String = ""
     ) {
         self.ytDlpPath = ytDlpPath
@@ -21,7 +23,31 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.ffprobePath = ffprobePath
         self.denoPath = denoPath
         self.downloadDirectory = downloadDirectory
+        self.proxyMode = proxyMode
         self.proxyURLString = proxyURLString
+    }
+
+    public var proxyConfig: ProxyConfig {
+        ProxyConfig(mode: proxyMode, manualURL: proxyURLString)
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case ytDlpPath, ffmpegPath, ffprobePath, denoPath, downloadDirectory, proxyMode, proxyURLString
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        ytDlpPath = (try? container.decodeIfPresent(String.self, forKey: .ytDlpPath)) ?? ""
+        ffmpegPath = (try? container.decodeIfPresent(String.self, forKey: .ffmpegPath)) ?? ""
+        ffprobePath = (try? container.decodeIfPresent(String.self, forKey: .ffprobePath)) ?? ""
+        denoPath = (try? container.decodeIfPresent(String.self, forKey: .denoPath)) ?? ""
+        downloadDirectory = (try? container.decodeIfPresent(String.self, forKey: .downloadDirectory)) ?? ""
+        proxyURLString = (try? container.decodeIfPresent(String.self, forKey: .proxyURLString)) ?? ""
+        if let decodedMode = try? container.decodeIfPresent(ProxyMode.self, forKey: .proxyMode) {
+            proxyMode = decodedMode
+        } else {
+            proxyMode = proxyURLString.isEmpty ? .system : .manual
+        }
     }
 }
 

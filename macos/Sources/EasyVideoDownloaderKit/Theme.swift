@@ -18,6 +18,17 @@ enum EVDTheme {
     static let fieldBorder = Color(hex: 0xB8C2CC)
 }
 
+extension View {
+    @ViewBuilder
+    func onValueChange<V: Equatable>(_ value: V, perform action: @escaping (V) -> Void) -> some View {
+        if #available(macOS 14.0, *) {
+            self.onChange(of: value) { _, newValue in action(newValue) }
+        } else {
+            self.onChange(of: value) { newValue in action(newValue) }
+        }
+    }
+}
+
 struct CardContainer<Content: View>: View {
     @ViewBuilder let content: Content
 

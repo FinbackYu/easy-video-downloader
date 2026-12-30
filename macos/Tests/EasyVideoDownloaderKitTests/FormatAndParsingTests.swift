@@ -156,7 +156,7 @@ final class FormatAndParsingTests: XCTestCase {
             ffmpegPath: "/tmp/tools/ffmpeg",
             denoPath: "/tmp/tools/deno",
             downloadDirectory: "/tmp/my videos",
-            proxyURLString: "http://127.0.0.1:7897"
+            proxy: .manual("http://127.0.0.1:7897")
         )
         let args = DownloadService.makeDownloadArguments(configuration: cfg, url: "https://example.com/v?a=1&b=2", selector: "137+bestaudio/137", extraArgs: ["--merge-output-format", "mp4"], allParts: false)
         XCTAssertFalse(args.contains("--windows-filenames"))

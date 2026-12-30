@@ -83,14 +83,14 @@ public enum DownloadError: LocalizedError, Equatable {
 }
 
 public struct DownloadService: Sendable {
-    private let lineRunner: @Sendable (_ executable: URL, _ arguments: [String], _ proxy: String, _ handle: ProcessHandle, _ onLine: @escaping @Sendable (String) async -> Void) async throws -> ProcessResult
+    private let lineRunner: @Sendable (_ executable: URL, _ arguments: [String], _ proxy: ProxyConfig, _ handle: ProcessHandle, _ onLine: @escaping @Sendable (String) async -> Void) async throws -> ProcessResult
 
-    public init(runner: (@Sendable (_ executable: URL, _ arguments: [String], _ proxy: String, _ handle: ProcessHandle, _ onLine: @escaping @Sendable (String) async -> Void) async throws -> ProcessResult)? = nil) {
+    public init(runner: (@Sendable (_ executable: URL, _ arguments: [String], _ proxy: ProxyConfig, _ handle: ProcessHandle, _ onLine: @escaping @Sendable (String) async -> Void) async throws -> ProcessResult)? = nil) {
         self.lineRunner = runner ?? { executable, arguments, proxy, handle, onLine in
             try await ProcessRunner.runStreaming(
                 executableURL: executable,
                 arguments: arguments,
-                environment: ProxySupport.childEnvironment(proxy: proxy),
+                environment: proxy.childEnvironment(),
                 handle: handle,
                 onStdoutLine: onLine
             )
@@ -124,7 +124,7 @@ public struct DownloadService: Sendable {
             let result = try await lineRunner(
                 URL(fileURLWithPath: configuration.ytDlpPath),
                 arguments,
-                configuration.proxyURLString,
+                configuration.proxy,
                 session.processHandle
             ) { line in
                 guard let event = ProgressParser.parse(line: line) else { return }
@@ -185,7 +185,7 @@ public struct DownloadService: Sendable {
         if !allParts {
             arguments += ["--playlist-items", "1"]
         }
-        arguments += ProxySupport.ytDlpProxyArguments(configuration.proxyURLString)
+        arguments += configuration.proxy.ytDlpProxyArguments()
         if !configuration.denoPath.isEmpty {
             arguments += ["--js-runtimes", "deno:\(configuration.denoPath)"]
         }

@@ -6,10 +6,16 @@ cd "$ROOT"
 
 CONFIG="${1:-release}"
 APP_PATH="${EVD_APP_OUTPUT_PATH:-$ROOT/build/Easy Video Downloader.app}"
+ARCH_MODE="${EVD_ARCHES:-universal}"
 
-echo "Building Swift package ($CONFIG)..."
-swift build -c "$CONFIG"
-BIN_DIR="$(swift build -c "$CONFIG" --show-bin-path)"
+echo "Building Swift package ($CONFIG, arch=$ARCH_MODE)..."
+if [ "$ARCH_MODE" = "native" ]; then
+  swift build -c "$CONFIG"
+  BIN_DIR="$(swift build -c "$CONFIG" --show-bin-path)"
+else
+  swift build -c "$CONFIG" --arch arm64 --arch x86_64
+  BIN_DIR="$(swift build -c "$CONFIG" --arch arm64 --arch x86_64 --show-bin-path)"
+fi
 
 if [ ! -f "$ROOT/Resources/AppIcon.icns" ]; then
   echo "Generating app icon..."
@@ -57,11 +63,11 @@ cat > "$APP_PATH/Contents/Info.plist" <<'PLIST'
   <key>CFBundleShortVersionString</key>
   <string>1.0.0</string>
   <key>CFBundleVersion</key>
-  <string>1</string>
+  <string>2</string>
   <key>LSApplicationCategoryType</key>
   <string>public.app-category.utilities</string>
   <key>LSMinimumSystemVersion</key>
-  <string>14.0</string>
+  <string>13.0</string>
   <key>NSHighResolutionCapable</key>
   <true/>
   <key>NSSupportsAutomaticTermination</key>
@@ -71,6 +77,20 @@ cat > "$APP_PATH/Contents/Info.plist" <<'PLIST'
 PLIST
 
 plutil -lint "$APP_PATH/Contents/Info.plist" >/dev/null
+
+BIN_ARCHS="$(lipo -archs "$APP_PATH/Contents/MacOS/EasyVideoDownloader")"
+if [ "$ARCH_MODE" != "native" ]; then
+  case " $BIN_ARCHS " in
+    *" arm64 "*) ;;
+    *) echo "Error: universal build missing arm64 slice (got: $BIN_ARCHS)" >&2; exit 1 ;;
+  esac
+  case " $BIN_ARCHS " in
+    *" x86_64 "*) ;;
+    *) echo "Error: universal build missing x86_64 slice (got: $BIN_ARCHS)" >&2; exit 1 ;;
+  esac
+fi
+echo "Binary architectures: $BIN_ARCHS"
+
 codesign --force --sign - --timestamp=none "$APP_PATH"
 codesign --verify --deep --strict --verbose=2 "$APP_PATH"
 

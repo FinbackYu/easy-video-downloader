@@ -5,8 +5,9 @@ import XCTest
 /// Real network and tool pipeline checks. Enable with:
 /// EVD_RUN_INTEGRATION=1 EVD_TEST_PROXY=http://127.0.0.1:7897 swift test --filter IntegrationTests
 final class IntegrationTests: XCTestCase {
-    private func proxyFromEnv() -> String {
-        ProcessInfo.processInfo.environment["EVD_TEST_PROXY"] ?? ""
+    private func proxyFromEnv() -> ProxyConfig {
+        let raw = ProcessInfo.processInfo.environment["EVD_TEST_PROXY"] ?? ""
+        return raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? .system : .manual(raw)
     }
 
     private func makeIsolatedRoot() throws -> URL {
@@ -30,14 +31,22 @@ final class IntegrationTests: XCTestCase {
             print("[setup] \(message)")
         }
 
-        let emptySettings = AppSettings(downloadDirectory: root.appendingPathComponent("downloads with space").path, proxyURLString: proxy)
+        let emptySettings = AppSettings(downloadDirectory: root.appendingPathComponent("downloads with space").path, proxyMode: proxy.mode, proxyURLString: proxy.manualURL)
         let snapshot = await manager.detectTools(savedSettings: emptySettings)
         XCTAssertTrue(snapshot.isReady, "Expected all three tools ready: \(snapshot)")
         XCTAssertTrue(snapshot.item(for: .ytDlp)?.isAppManaged == true)
         XCTAssertTrue(snapshot.item(for: .ffmpeg)?.isAppManaged == true, "Auto-installed FFmpeg should live in app tools dir")
         XCTAssertTrue(snapshot.item(for: .deno)?.isAppManaged == true)
 
-        let cfg = snapshot.configuration(downloadDirectory: emptySettings.downloadDirectory, proxyURLString: proxy)
+        let ffmpegBinaryURL = URL(fileURLWithPath: snapshot.ffmpegPath)
+        let ffmpegMinOS = await MachOCompatibility.minimumMacOSVersion(ofBinaryAt: ffmpegBinaryURL)
+        XCTAssertNotNil(ffmpegMinOS, "Auto-installed FFmpeg should report a minimum macOS version")
+        if let ffmpegMinOS {
+            print("[compat] auto-installed FFmpeg minimum macOS: \(ffmpegMinOS)")
+            XCTAssertNotEqual(VersionCompare.compare(ffmpegMinOS, "13.0"), .orderedDescending, "Auto-installed FFmpeg requires macOS \(ffmpegMinOS), above target 13.0")
+        }
+
+        let cfg = snapshot.configuration(downloadDirectory: emptySettings.downloadDirectory, proxy: proxy)
         let videoURL = "https://www.youtube.com/watch?v=jNQXAC9IVRw"
         let service = YtDlpService()
         let fetched = try await service.fetchVideoInfo(urlString: videoURL, configuration: cfg)
@@ -79,7 +88,8 @@ final class IntegrationTests: XCTestCase {
         }
 
         var saved = store.loadSettings()
-        saved.proxyURLString = proxy
+        saved.proxyMode = proxy.mode
+        saved.proxyURLString = proxy.manualURL
         try store.saveSettings(saved)
     }
 
@@ -88,10 +98,10 @@ final class IntegrationTests: XCTestCase {
         let proxy = proxyFromEnv()
         let paths = AppPaths(rootDirectory: AppPaths.defaultRootDirectory())
         let manager = ToolManager(paths: paths)
-        let snapshot = await manager.detectTools(savedSettings: AppSettings(proxyURLString: proxy))
+        let snapshot = await manager.detectTools(savedSettings: AppSettings(proxyMode: proxy.mode, proxyURLString: proxy.manualURL))
         XCTAssertTrue(snapshot.isReady)
 
-        let cfg = snapshot.configuration(downloadDirectory: NSTemporaryDirectory(), proxyURLString: proxy)
+        let cfg = snapshot.configuration(downloadDirectory: NSTemporaryDirectory(), proxy: proxy)
         let service = YtDlpService()
         let playlistURL = "https://www.youtube.com/playlist?list=PLBCF2DAC6FFB574DE"
         let outcome = try await service.fetchVideoInfo(urlString: playlistURL, configuration: cfg)
@@ -108,7 +118,7 @@ final class IntegrationTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: root) }
         let paths = AppPaths(rootDirectory: root)
         let manager = ToolManager(paths: paths)
-        let snapshot = await manager.detectTools(savedSettings: AppSettings(proxyURLString: proxyFromEnv()))
+        let snapshot = await manager.detectTools(savedSettings: AppSettings(proxyMode: proxyFromEnv().mode, proxyURLString: proxyFromEnv().manualURL))
 
         let homebrewFFmpeg = snapshot.ffmpegPath
         if !homebrewFFmpeg.isEmpty, snapshot.item(for: .ffmpeg)?.isAppManaged == false {
@@ -127,15 +137,15 @@ final class IntegrationTests: XCTestCase {
         let proxy = proxyFromEnv()
         let manager = ToolManager(paths: paths)
 
-        let preDetected = await manager.detectTools(savedSettings: AppSettings(proxyURLString: proxy))
+        let preDetected = await manager.detectTools(savedSettings: AppSettings(proxyMode: proxy.mode, proxyURLString: proxy.manualURL))
         let seed = ToolSetupSnapshot(ffmpegPath: preDetected.ffmpegPath, ffprobePath: preDetected.ffprobePath)
         try await manager.installMissingTools(current: seed, proxy: proxy) { _ in }
-        var settings = AppSettings(ffmpegPath: preDetected.ffmpegPath, ffprobePath: preDetected.ffprobePath, proxyURLString: proxy)
+        var settings = AppSettings(ffmpegPath: preDetected.ffmpegPath, ffprobePath: preDetected.ffprobePath, proxyMode: proxy.mode, proxyURLString: proxy.manualURL)
         settings.downloadDirectory = root.appendingPathComponent("cancel downloads").path
         let snapshot = await manager.detectTools(savedSettings: settings)
         XCTAssertTrue(snapshot.isReady)
 
-        let cfg = snapshot.configuration(downloadDirectory: settings.downloadDirectory, proxyURLString: proxy)
+        let cfg = snapshot.configuration(downloadDirectory: settings.downloadDirectory, proxy: proxy)
         let candidates = ["https://www.youtube.com/watch?v=aqz-KE-bpKQ", "https://www.youtube.com/watch?v=eRsGyueVLvQ"]
         var chosenURL = ""
         let service = YtDlpService()

@@ -22,7 +22,7 @@ public actor ToolManager {
 
     public func detectTools(savedSettings: AppSettings) async -> ToolSetupSnapshot {
         let searchDirs = standardSearchDirectories()
-        let proxy = savedSettings.proxyURLString
+        let proxy = savedSettings.proxyConfig
 
         let ytCandidates = fileCandidates(savedSettings.ytDlpPath, extra: [paths.toolsDirectory.appendingPathComponent("yt-dlp")]) + searchDirs.map { $0.appendingPathComponent("yt-dlp") }
         let ytFound = await firstValid(kind: .ytDlp, urls: ytCandidates, proxy: proxy)
@@ -61,7 +61,7 @@ public actor ToolManager {
         return makeSnapshot(yt: ytFound, ffmpeg: ffFound, ffprobeURL: probeFound?.url, deno: denoFound)
     }
 
-    public func findTools(in directory: URL, current: ToolSetupSnapshot, proxy: String) async -> ToolSetupSnapshot {
+    public func findTools(in directory: URL, current: ToolSetupSnapshot, proxy: ProxyConfig) async -> ToolSetupSnapshot {
         let foundFiles = recursivelyLocateToolBinaries(in: directory)
         let proxyEnv = proxy
 
@@ -92,7 +92,7 @@ public actor ToolManager {
 
     // MARK: - Install missing
 
-    public func installMissingTools(current: ToolSetupSnapshot, proxy: String, progress: @escaping @Sendable (String) async -> Void) async throws {
+    public func installMissingTools(current: ToolSetupSnapshot, proxy: ProxyConfig, progress: @escaping @Sendable (String) async -> Void) async throws {
         guard !isMutatingTools else { throw ToolError.toolsBusy }
         isMutatingTools = true
         defer { isMutatingTools = false }
@@ -111,7 +111,7 @@ public actor ToolManager {
 
     // MARK: - Update app-managed tools only
 
-    public func updateAppManagedTools(current: ToolSetupSnapshot, proxy: String, progress: @escaping @Sendable (String) async -> Void) async -> [ToolUpdateResult] {
+    public func updateAppManagedTools(current: ToolSetupSnapshot, proxy: ProxyConfig, progress: @escaping @Sendable (String) async -> Void) async -> [ToolUpdateResult] {
         guard !isMutatingTools else {
             return [ToolUpdateResult(tool: .ytDlp, status: .failed, detail: "另一项工具任务正在进行中")]
         }
@@ -138,7 +138,7 @@ public actor ToolManager {
         return parts.joined(separator: "；") + "。"
     }
 
-    private func updateYTDlp(current: ToolSetupSnapshot, proxy: String, progress: @escaping @Sendable (String) async -> Void) async -> ToolUpdateResult {
+    private func updateYTDlp(current: ToolSetupSnapshot, proxy: ProxyConfig, progress: @escaping @Sendable (String) async -> Void) async -> ToolUpdateResult {
         guard !current.ytDlpPath.isEmpty else { return ToolUpdateResult(tool: .ytDlp, status: .skipped, detail: "未安装") }
         guard paths.isAppManagedPath(current.ytDlpPath) else {
             return ToolUpdateResult(tool: .ytDlp, status: .skipped, detail: "本机管理，保持不变")
@@ -146,7 +146,7 @@ public actor ToolManager {
         do {
             await progress("正在检查 yt-dlp 更新…")
             let localVersion = current.item(for: .ytDlp)?.version ?? "0"
-            if let remoteURL = await NetworkClient(proxyURLString: proxy).finalURLAfterRedirects(
+            if let remoteURL = await NetworkClient(proxy: proxy).finalURLAfterRedirects(
                 from: URL(string: "https://github.com/yt-dlp/yt-dlp/releases/latest")!
             ), remoteURL.lastPathComponent != "latest", !VersionCompare.components(remoteURL.lastPathComponent).isEmpty,
                !VersionCompare.isNewer(remoteURL.lastPathComponent, than: localVersion) {
@@ -166,14 +166,14 @@ public actor ToolManager {
         }
     }
 
-    private func updateDeno(current: ToolSetupSnapshot, proxy: String, progress: @escaping @Sendable (String) async -> Void) async -> ToolUpdateResult {
+    private func updateDeno(current: ToolSetupSnapshot, proxy: ProxyConfig, progress: @escaping @Sendable (String) async -> Void) async -> ToolUpdateResult {
         guard !current.denoPath.isEmpty else { return ToolUpdateResult(tool: .deno, status: .skipped, detail: "未安装") }
         guard paths.isAppManagedPath(current.denoPath) else {
             return ToolUpdateResult(tool: .deno, status: .skipped, detail: "本机管理，保持不变")
         }
         do {
             await progress("正在检查 Deno 更新…")
-            let latestRaw = try await NetworkClient(proxyURLString: proxy).fetchString(from: URL(string: "https://dl.deno.land/release-latest.txt")!, timeout: 30)
+            let latestRaw = try await NetworkClient(proxy: proxy).fetchString(from: URL(string: "https://dl.deno.land/release-latest.txt")!, timeout: 30)
             let latest = latestRaw.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "vV"))
             guard !VersionCompare.components(latest).isEmpty else {
                 throw ToolError.invalidHTTPResponse("无法识别 Deno 最新版本号：\(latestRaw)")
@@ -201,7 +201,7 @@ public actor ToolManager {
         }
     }
 
-    private func updateFFmpeg(current: ToolSetupSnapshot, proxy: String, progress: @escaping @Sendable (String) async -> Void) async -> ToolUpdateResult {
+    private func updateFFmpeg(current: ToolSetupSnapshot, proxy: ProxyConfig, progress: @escaping @Sendable (String) async -> Void) async -> ToolUpdateResult {
         guard !current.ffmpegPath.isEmpty else { return ToolUpdateResult(tool: .ffmpeg, status: .skipped, detail: "未安装") }
         guard paths.isAppManagedPath(current.ffmpegPath) else {
             return ToolUpdateResult(tool: .ffmpeg, status: .skipped, detail: "本机管理，保持不变")
@@ -226,7 +226,7 @@ public actor ToolManager {
 
     // MARK: - yt-dlp install helpers
 
-    private func installYTDlp(proxy: String, progress: @escaping @Sendable (String) async -> Void) async throws -> URL {
+    private func installYTDlp(proxy: ProxyConfig, progress: @escaping @Sendable (String) async -> Void) async throws -> URL {
         let temp = newTempDirectory()
         defer { try? FileManager.default.removeItem(at: temp) }
         let downloaded = try await downloadVerifiedYTDlp(into: temp, proxy: proxy, progress: progress)
@@ -235,11 +235,11 @@ public actor ToolManager {
         return target
     }
 
-    private func downloadVerifiedYTDlp(into temp: URL, proxy: String, progress: @escaping @Sendable (String) async -> Void) async throws -> (url: URL, version: String) {
+    private func downloadVerifiedYTDlp(into temp: URL, proxy: ProxyConfig, progress: @escaping @Sendable (String) async -> Void) async throws -> (url: URL, version: String) {
         await progress("正在下载 yt-dlp（macOS 通用版）…")
         let binaryTemp = temp.appendingPathComponent("download-yt-dlp")
         let sumsTemp = temp.appendingPathComponent("SHA2-256SUMS")
-        let client = NetworkClient(proxyURLString: proxy)
+        let client = NetworkClient(proxy: proxy)
 
         async let binaryDL: Void = client.downloadFile(from: URL(string: "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_macos")!, to: binaryTemp, label: "yt-dlp")
         async let sumsDL: Void = client.downloadFile(from: URL(string: "https://github.com/yt-dlp/yt-dlp/releases/latest/download/SHA2-256SUMS")!, to: sumsTemp, label: "yt-dlp 校验文件")
@@ -265,7 +265,7 @@ public actor ToolManager {
 
     // MARK: - Deno install helpers
 
-    private func installDeno(proxy: String, progress: @escaping @Sendable (String) async -> Void) async throws -> URL {
+    private func installDeno(proxy: ProxyConfig, progress: @escaping @Sendable (String) async -> Void) async throws -> URL {
         let temp = newTempDirectory()
         defer { try? FileManager.default.removeItem(at: temp) }
         let target = paths.toolsDirectory.appendingPathComponent("deno")
@@ -283,13 +283,13 @@ public actor ToolManager {
     }
 
     @discardableResult
-    private func downloadDenoArchive(fromVersionURL versionURL: String?, intoTemp temp: URL, proxy: String) async throws -> URL {
+    private func downloadDenoArchive(fromVersionURL versionURL: String?, intoTemp temp: URL, proxy: ProxyConfig) async throws -> URL {
         let assetBase = "deno-\(SystemArchitecture.denoTargetTriple)"
         let zipName = "\(assetBase).zip"
         let prefix = versionURL ?? "https://github.com/denoland/deno/releases/latest/download"
         let zipTemp = temp.appendingPathComponent(zipName)
         let sumTemp = temp.appendingPathComponent(zipName + ".sha256sum")
-        let client = NetworkClient(proxyURLString: proxy)
+        let client = NetworkClient(proxy: proxy)
 
         async let zipDL: Void = client.downloadFile(from: URL(string: "\(prefix)/\(zipName)")!, to: zipTemp, label: "Deno")
         async let sumDL: Void = client.downloadFile(from: URL(string: "\(prefix)/\(zipName).sha256sum")!, to: sumTemp, label: "Deno 校验文件")
@@ -309,19 +309,19 @@ public actor ToolManager {
 
     // MARK: - FFmpeg install helpers
 
-    private static let pinnedFFmpegTag = "n8.1.2-2"
+    private static let pinnedFFmpegTag = "b6.1.1"
     private static let pinnedFFmpegSHA256: [String: String] = [
-        "ffmpeg-osx-arm64": "bae78d9849a6e99eadcc83872f4de68adbd149d0847290bbada612d25c12f15e",
-        "ffprobe-osx-arm64": "e510a6099182ab55ab062f7e29d3662e587a954a39d0bbae0c6aa3ad110b5478",
-        "ffmpeg-osx-x64": "241c8d5718ceb8b6741887cc13b70cf2b07bf5393356407c83fafe798d0b0930",
-        "ffprobe-osx-x64": "c5a93f563e7b3e27b73af99aaa1b06db4140c6ed2ae0e1baa2819f648b0dc87e",
+        "ffmpeg-darwin-arm64.gz": "8923876afa8db5585022d7860ec7e589af192f441c56793971276d450ed3bbfa",
+        "ffprobe-darwin-arm64.gz": "d986a8ec7b030899fe66a8a288ed809a3543338705a3ce178cfb85869c5d80be",
+        "ffmpeg-darwin-x64.gz": "929b375c1182d956c51f7ac25e0b2b0411fb01f6f407aa15c9758efeb4242106",
+        "ffprobe-darwin-x64.gz": "d4da574d6e2e197bd259b47d69cf262df9e312af24ad960444f6d806d3d4c186",
     ]
 
     private func ffmpegAssetNames() -> (ffmpeg: String, ffprobe: String) {
-        SystemArchitecture.isARM64 ? ("ffmpeg-osx-arm64", "ffprobe-osx-arm64") : ("ffmpeg-osx-x64", "ffprobe-osx-x64")
+        SystemArchitecture.isARM64 ? ("ffmpeg-darwin-arm64.gz", "ffprobe-darwin-arm64.gz") : ("ffmpeg-darwin-x64.gz", "ffprobe-darwin-x64.gz")
     }
 
-    private func installFFmpegPair(proxy: String, progress: @escaping @Sendable (String) async -> Void) async throws -> URL {
+    private func installFFmpegPair(proxy: ProxyConfig, progress: @escaping @Sendable (String) async -> Void) async throws -> URL {
         let release = try await fetchFFmpegRelease(proxy: proxy)
         let temp = newTempDirectory()
         defer { try? FileManager.default.removeItem(at: temp) }
@@ -331,10 +331,10 @@ public actor ToolManager {
         return paths.toolsDirectory.appendingPathComponent("ffmpeg")
     }
 
-    private func fetchFFmpegRelease(proxy: String) async throws -> FFMpegReleaseInfo {
+    private func fetchFFmpegRelease(proxy: ProxyConfig) async throws -> FFMpegReleaseInfo {
         let names = ffmpegAssetNames()
-        let client = NetworkClient(proxyURLString: proxy)
-        if let release = try? await client.downloadJSONRelease(from: "https://api.github.com/repos/shaka-project/static-ffmpeg-binaries/releases/latest") {
+        let client = NetworkClient(proxy: proxy)
+        if let release = try? await client.downloadJSONRelease(from: "https://api.github.com/repos/eugeneware/ffmpeg-static/releases/latest") {
             var urls: [String: URL] = [:]
             var hashes: [String: String] = [:]
             for asset in release.assets {
@@ -349,7 +349,7 @@ public actor ToolManager {
             }
         }
 
-        let base = "https://github.com/shaka-project/static-ffmpeg-binaries/releases/download/\(Self.pinnedFFmpegTag)"
+        let base = "https://github.com/eugeneware/ffmpeg-static/releases/download/\(Self.pinnedFFmpegTag)"
         return FFMpegReleaseInfo(
             tag: Self.pinnedFFmpegTag,
             downloadURLs: [
@@ -360,24 +360,24 @@ public actor ToolManager {
         )
     }
 
-    private func downloadVerifiedFFmpegPair(release: FFMpegReleaseInfo, into temp: URL, proxy: String, progress: @escaping @Sendable (String) async -> Void) async throws -> (ffmpeg: URL, ffprobe: URL) {
+    private func downloadVerifiedFFmpegPair(release: FFMpegReleaseInfo, into temp: URL, proxy: ProxyConfig, progress: @escaping @Sendable (String) async -> Void) async throws -> (ffmpeg: URL, ffprobe: URL) {
         let names = ffmpegAssetNames()
         guard let ffmpegURL = release.downloadURLs[names.ffmpeg], let ffprobeURL = release.downloadURLs[names.ffprobe],
               let ffmpegHash = release.sha256[names.ffmpeg], let ffprobeHash = release.sha256[names.ffprobe] else {
             throw ToolError.invalidHTTPResponse("FFmpeg 下载信息不完整")
         }
-        let ffmpegTemp = temp.appendingPathComponent("download-ffmpeg")
-        let ffprobeTemp = temp.appendingPathComponent("download-ffprobe")
-        let client = NetworkClient(proxyURLString: proxy)
+        let ffmpegGz = temp.appendingPathComponent("ffmpeg-download.gz")
+        let ffprobeGz = temp.appendingPathComponent("ffprobe-download.gz")
+        let client = NetworkClient(proxy: proxy)
 
         await progress("正在下载 FFmpeg 与 ffprobe…")
-        async let ffmpegDL: Void = client.downloadFile(from: ffmpegURL, to: ffmpegTemp, label: "FFmpeg")
-        async let ffprobeDL: Void = client.downloadFile(from: ffprobeURL, to: ffprobeTemp, label: "ffprobe")
+        async let ffmpegDL: Void = client.downloadFile(from: ffmpegURL, to: ffmpegGz, label: "FFmpeg")
+        async let ffprobeDL: Void = client.downloadFile(from: ffprobeURL, to: ffprobeGz, label: "ffprobe")
         _ = try await (ffmpegDL, ffprobeDL)
 
         await progress("正在校验 FFmpeg 与 ffprobe 的 SHA-256…")
-        let actualFF = try ChecksumVerifier.sha256Hex(ofFile: ffmpegTemp)
-        let actualProbe = try ChecksumVerifier.sha256Hex(ofFile: ffprobeTemp)
+        let actualFF = try ChecksumVerifier.sha256Hex(ofFile: ffmpegGz)
+        let actualProbe = try ChecksumVerifier.sha256Hex(ofFile: ffprobeGz)
         guard actualFF.caseInsensitiveCompare(ffmpegHash) == .orderedSame else {
             throw ToolError.checksumMismatch("FFmpeg")
         }
@@ -385,19 +385,29 @@ public actor ToolManager {
             throw ToolError.checksumMismatch("ffprobe")
         }
 
-        try makeExecutable(ffmpegTemp)
-        try makeExecutable(ffprobeTemp)
-        let ffmpegOK = try await ProcessRunner.run(executableURL: ffmpegTemp, arguments: ["-version"], environment: ProxySupport.childEnvironment(proxy: proxy), timeout: 20).exitCode == 0
-        let probeOK = try await ProcessRunner.run(executableURL: ffprobeTemp, arguments: ["-version"], environment: ProxySupport.childEnvironment(proxy: proxy), timeout: 20).exitCode == 0
-        guard ffmpegOK, probeOK else {
+        await progress("正在解压 FFmpeg…")
+        let ffmpegBin = temp.appendingPathComponent("ffmpeg-staged")
+        let ffprobeBin = temp.appendingPathComponent("ffprobe-staged")
+        try await ArchiveExtractor.gunzip(archive: ffmpegGz, to: ffmpegBin)
+        try await ArchiveExtractor.gunzip(archive: ffprobeGz, to: ffprobeBin)
+        try makeExecutable(ffmpegBin)
+        try makeExecutable(ffprobeBin)
+
+        let ffmpegVersionResult = try await ProcessRunner.run(executableURL: ffmpegBin, arguments: ["-version"], environment: proxy.childEnvironment(), timeout: 20)
+        let probeVersionResult = try await ProcessRunner.run(executableURL: ffprobeBin, arguments: ["-version"], environment: proxy.childEnvironment(), timeout: 20)
+        guard ffmpegVersionResult.exitCode == 0, probeVersionResult.exitCode == 0 else {
             throw ToolError.verificationFailed("FFmpeg", "下载后的程序无法运行")
         }
-        return (ffmpegTemp, ffprobeTemp)
+        let encoders = try await ProcessRunner.run(executableURL: ffmpegBin, arguments: ["-hide_banner", "-encoders"], environment: proxy.childEnvironment(), timeout: 30)
+        guard encoders.exitCode == 0, encoders.stdout.contains("libmp3lame") else {
+            throw ToolError.verificationFailed("FFmpeg", "该构建缺少 MP3 编码器 libmp3lame")
+        }
+        return (ffmpegBin, ffprobeBin)
     }
 
     // MARK: - Replacement with rollback
 
-    private func replaceSingleBinary(from staged: URL, to target: URL, kind: ToolKind, proxy: String) async throws {
+    private func replaceSingleBinary(from staged: URL, to target: URL, kind: ToolKind, proxy: ProxyConfig) async throws {
         try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
         let backup = target.appendingPathExtension("old")
         try? FileManager.default.removeItem(at: backup)
@@ -417,11 +427,11 @@ public actor ToolManager {
         }
     }
 
-    private func replaceVerifiedStagedFile(staged: URL, target: URL, kind: ToolKind, proxy: String) async throws {
+    private func replaceVerifiedStagedFile(staged: URL, target: URL, kind: ToolKind, proxy: ProxyConfig) async throws {
         try await replaceSingleBinary(from: staged, to: target, kind: kind, proxy: proxy)
     }
 
-    private func replaceFFmpegPair(stagedFFmpeg: URL, stagedFFprobe: URL, proxy: String) async throws {
+    private func replaceFFmpegPair(stagedFFmpeg: URL, stagedFFprobe: URL, proxy: ProxyConfig) async throws {
         let ffTarget = paths.toolsDirectory.appendingPathComponent("ffmpeg")
         let probeTarget = paths.toolsDirectory.appendingPathComponent("ffprobe")
         let ffBackup = ffTarget.appendingPathExtension("old")
@@ -454,7 +464,7 @@ public actor ToolManager {
 
     // MARK: - Probing & helpers
 
-    private func probe(kind: ToolKind, url: URL, proxy: String) async -> (url: URL, version: String)? {
+    private func probe(kind: ToolKind, url: URL, proxy: ProxyConfig) async -> (url: URL, version: String)? {
         let fm = FileManager.default
         var isDir: ObjCBool = false
         guard fm.fileExists(atPath: url.path, isDirectory: &isDir), !isDir.boolValue,
@@ -470,7 +480,7 @@ public actor ToolManager {
         guard let result = try? await ProcessRunner.run(
             executableURL: url,
             arguments: arguments,
-            environment: ProxySupport.childEnvironment(proxy: proxy),
+            environment: proxy.childEnvironment(),
             timeout: 15
         ), result.exitCode == 0 else {
             return nil
@@ -500,15 +510,15 @@ public actor ToolManager {
         }
     }
 
-    private func isExecutableWorking(_ url: URL, proxy: String) async -> Bool {
+    private func isExecutableWorking(_ url: URL, proxy: ProxyConfig) async -> Bool {
         guard FileManager.default.isExecutableFile(atPath: url.path),
-              let result = try? await ProcessRunner.run(executableURL: url, arguments: ["-version"], environment: ProxySupport.childEnvironment(proxy: proxy), timeout: 15) else {
+              let result = try? await ProcessRunner.run(executableURL: url, arguments: ["-version"], environment: proxy.childEnvironment(), timeout: 15) else {
             return false
         }
         return result.exitCode == 0
     }
 
-    internal func installManagedFFmpeg(proxy: String) async throws {
+    internal func installManagedFFmpeg(proxy: ProxyConfig) async throws {
         guard !isMutatingTools else { throw ToolError.toolsBusy }
         isMutatingTools = true
         defer { isMutatingTools = false }
@@ -516,7 +526,7 @@ public actor ToolManager {
         _ = try await installFFmpegPair(proxy: proxy) { _ in }
     }
 
-    private func firstValid(kind: ToolKind, urls: [URL], proxy: String) async -> (url: URL, version: String)? {
+    private func firstValid(kind: ToolKind, urls: [URL], proxy: ProxyConfig) async -> (url: URL, version: String)? {
         var seen: Set<String> = []
         for url in urls {
             let normalized = url.standardizedFileURL.path
@@ -529,7 +539,7 @@ public actor ToolManager {
         return nil
     }
 
-    private func firstValidExecutable(fileURL urls: [URL], name: String, proxy: String) async -> (url: URL, version: String)? {
+    private func firstValidExecutable(fileURL urls: [URL], name: String, proxy: ProxyConfig) async -> (url: URL, version: String)? {
         var seen: Set<String> = []
         for url in urls {
             let normalized = url.standardizedFileURL.path
@@ -611,7 +621,7 @@ public actor ToolManager {
         }
     }
 
-    private func firstMatchingBinary(named name: String, in urls: [URL], proxy: String) async -> (url: URL, version: String)? {
+    private func firstMatchingBinary(named name: String, in urls: [URL], proxy: ProxyConfig) async -> (url: URL, version: String)? {
         let kind: ToolKind = name == "yt-dlp" ? .ytDlp : (name == "ffmpeg" ? .ffmpeg : .deno)
         return await firstValid(kind: kind, urls: urls.filter { $0.lastPathComponent == name }, proxy: proxy)
     }

@@ -95,7 +95,7 @@ The macOS version is a native SwiftUI app written in Swift. It calls `yt-dlp`, `
 
 ### Requirements (macOS)
 
-- macOS 14 or newer (tested on Apple Silicon; building produces a binary for the Mac's native architecture)
+- macOS 13 (Ventura) or newer, on either Apple Silicon or Intel Macs (`./scripts/build-app` produces a universal `x86_64 + arm64` binary by default)
 - Xcode or Xcode Command Line Tools with Swift 6 to build from source
 - An internet connection
 
@@ -106,6 +106,8 @@ cd macos
 ./scripts/build-app.sh release
 open "build/Easy Video Downloader.app"
 ```
+
+By default the script builds a universal binary with both `arm64` and `x86_64` slices and verifies both with `lipo`. Set `EVD_ARCHES=native` to build only for the current Mac's architecture.
 
 To install it into Applications so it appears in Launchpad:
 
@@ -122,7 +124,7 @@ Tools installed by the app live in `~/Library/Application Support/EasyVideoDownl
 
 - `yt-dlp_macos` (universal `x86_64` + `arm64`) from the official `yt-dlp` release, checked against `SHA2-256SUMS`.
 - Deno for the Mac's CPU architecture (`aarch64-apple-darwin` or `x86_64-apple-darwin`), checked against its published `.sha256sum`.
-- Only if no usable FFmpeg is found: static `ffmpeg` and `ffprobe` from [`shaka-project/static-ffmpeg-binaries`](https://github.com/shaka-project/static-ffmpeg-binaries/releases), checked against the SHA-256 digests published by GitHub Releases (with pinned, verified hashes as a fallback if the GitHub API is rate-limited).
+- Only if no usable FFmpeg is found: low-dependency static `ffmpeg` and `ffprobe` (`.gz` archives) from [`eugeneware/ffmpeg-static`](https://github.com/eugeneware/ffmpeg-static/releases), checked against the SHA-256 digests published by GitHub Releases (with pinned, verified hashes as a fallback if the GitHub API is rate-limited). These builds require only macOS 12.0 on Apple Silicon and 10.13 on Intel, and are verified to include the `libmp3lame` MP3 encoder before installation.
 
 Every downloaded binary must pass its SHA-256 check and a version smoke test before replacing anything. Replacements keep a temporary `.old` backup and restore it if the new binary fails to run. Updates never overwrite user-managed installations:
 
@@ -138,7 +140,11 @@ Every downloaded binary must pass its SHA-256 check and a version smoke test bef
 4. During a download, **取消** (or `⌘.`) stops the child-process tree and leaves `.part` files so downloading the same video again can continue where it stopped.
 5. When a download finishes, select **在 Finder 中显示** to reveal the file.
 
-**网络设置** (Network settings) accepts an optional proxy URL such as `http://127.0.0.1:7897` or `socks5://127.0.0.1:1080`. The proxy is used for tool downloads and updates and passed to `yt-dlp` with `--proxy`, so the app works when opened from Finder even without terminal proxy environment variables. Leave it empty to use the system network directly.
+**网络设置** (Network settings) offers three proxy modes:
+
+- **跟随系统代理（推荐）** (follow system proxy — default on new installs): follows the macOS system proxy configuration, including bypass lists. `URLSession` and `yt-dlp` both read the macOS system proxy settings.
+- **手动指定代理** (manual proxy): uses the URL you enter (for example `http://127.0.0.1:8080` or `socks5://127.0.0.1:1080`) for tool downloads, updates, thumbnails, and `yt-dlp` (`--proxy`). Use this when a proxy app listens on a local port without enabling the macOS system proxy.
+- **不使用代理（直连）** (direct connection): bypasses both macOS system proxies and shell proxy environment variables (`--proxy ""` and `NO_PROXY=*`).
 
 Settings are stored in `~/Library/Application Support/EasyVideoDownloader/settings.json` and `gui-settings.json`. Set `EASY_VIDEO_DOWNLOADER_HOME` to override the storage folder (useful for isolated testing).
 

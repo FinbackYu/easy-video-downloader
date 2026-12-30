@@ -75,14 +75,14 @@ public struct ToolSetupSnapshot: Equatable, Sendable {
         items.first { $0.kind == kind }
     }
 
-    public func configuration(downloadDirectory: String, proxyURLString: String) -> ToolConfiguration {
+    public func configuration(downloadDirectory: String, proxy: ProxyConfig = ProxyConfig()) -> ToolConfiguration {
         ToolConfiguration(
             ytDlpPath: ytDlpPath,
             ffmpegPath: ffmpegPath,
             ffprobePath: ffprobePath,
             denoPath: denoPath,
             downloadDirectory: downloadDirectory,
-            proxyURLString: proxyURLString
+            proxy: proxy
         )
     }
 }
@@ -93,15 +93,15 @@ public struct ToolConfiguration: Equatable, Sendable {
     public var ffprobePath: String
     public var denoPath: String
     public var downloadDirectory: String
-    public var proxyURLString: String
+    public var proxy: ProxyConfig
 
-    public init(ytDlpPath: String, ffmpegPath: String, ffprobePath: String = "", denoPath: String = "", downloadDirectory: String, proxyURLString: String = "") {
+    public init(ytDlpPath: String, ffmpegPath: String, ffprobePath: String = "", denoPath: String = "", downloadDirectory: String, proxy: ProxyConfig = ProxyConfig()) {
         self.ytDlpPath = ytDlpPath
         self.ffmpegPath = ffmpegPath
         self.ffprobePath = ffprobePath
         self.denoPath = denoPath
         self.downloadDirectory = downloadDirectory
-        self.proxyURLString = proxyURLString
+        self.proxy = proxy
     }
 
     public var ffmpegDirectory: String {

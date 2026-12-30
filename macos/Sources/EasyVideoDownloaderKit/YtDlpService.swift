@@ -33,7 +33,7 @@ public enum VideoFetchError: LocalizedError, Equatable {
 }
 
 public struct YtDlpService: Sendable {
-    public typealias Runner = @Sendable (_ arguments: [String], _ proxy: String, _ handle: ProcessHandle?) async throws -> ProcessResult
+    public typealias Runner = @Sendable (_ arguments: [String], _ proxy: ProxyConfig, _ handle: ProcessHandle?) async throws -> ProcessResult
 
     private let customRunner: Runner?
 
@@ -100,7 +100,7 @@ public struct YtDlpService: Sendable {
             "--skip-download", "--no-warnings", "--encoding", "utf-8",
             "--ffmpeg-location", configuration.ffmpegDirectory,
         ])
-        args.append(contentsOf: ProxySupport.ytDlpProxyArguments(configuration.proxyURLString))
+        args.append(contentsOf: configuration.proxy.ytDlpProxyArguments())
         if !configuration.denoPath.isEmpty {
             args.append(contentsOf: ["--js-runtimes", "deno:\(configuration.denoPath)"])
         }
@@ -116,12 +116,12 @@ public struct YtDlpService: Sendable {
 
     private func invoke(arguments: [String], configuration: ToolConfiguration, handle: ProcessHandle?) async throws -> ProcessResult {
         if let customRunner {
-            return try await customRunner(arguments, configuration.proxyURLString, handle)
+            return try await customRunner(arguments, configuration.proxy, handle)
         }
         return try await ProcessRunner.run(
             executableURL: URL(fileURLWithPath: configuration.ytDlpPath),
             arguments: arguments,
-            environment: ProxySupport.childEnvironment(proxy: configuration.proxyURLString),
+            environment: configuration.proxy.childEnvironment(),
             timeout: 180,
             handle: handle
         )

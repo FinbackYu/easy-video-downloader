@@ -90,14 +90,14 @@ struct GitHubRelease: Decodable {
 }
 
 public struct NetworkClient: Sendable {
-    public let proxyURLString: String
+    public let proxy: ProxyConfig
 
-    public init(proxyURLString: String = "") {
-        self.proxyURLString = ProxySupport.normalized(proxyURLString)
+    public init(proxy: ProxyConfig = ProxyConfig()) {
+        self.proxy = proxy
     }
 
     public func fetchData(from url: URL, headers: [String: String] = [:], timeout: TimeInterval = 60) async throws -> Data {
-        let config = ProxySupport.urlSessionConfiguration(proxy: proxyURLString)
+        let config = proxy.urlSessionConfiguration()
         config.timeoutIntervalForRequest = timeout
         let session = URLSession(configuration: config)
         defer { session.finishTasksAndInvalidate() }
@@ -126,7 +126,7 @@ public struct NetworkClient: Sendable {
     }
 
     public func downloadFile(from url: URL, to destination: URL, label: String) async throws {
-        let config = ProxySupport.urlSessionConfiguration(proxy: proxyURLString)
+        let config = proxy.urlSessionConfiguration()
         let session = URLSession(configuration: config)
         defer { session.finishTasksAndInvalidate() }
 
@@ -151,7 +151,7 @@ public struct NetworkClient: Sendable {
     }
 
     public func finalURLAfterRedirects(from url: URL, method: String = "HEAD", timeout: TimeInterval = 30) async -> URL? {
-        let config = ProxySupport.urlSessionConfiguration(proxy: proxyURLString)
+        let config = proxy.urlSessionConfiguration()
         config.timeoutIntervalForRequest = timeout
         let session = URLSession(configuration: config)
         defer { session.finishTasksAndInvalidate() }
@@ -189,7 +189,7 @@ public struct NetworkClient: Sendable {
 }
 
 public enum ArchiveExtractor {
-    public static func extractZip(at zipURL: URL, to directory: URL, proxy: String = "") async throws {
+    public static func extractZip(at zipURL: URL, to directory: URL, proxy: ProxyConfig = .system) async throws {
         let fm = FileManager.default
         if fm.fileExists(atPath: directory.path) {
             try fm.removeItem(at: directory)
@@ -198,11 +198,60 @@ public enum ArchiveExtractor {
         let result = try await ProcessRunner.run(
             executableURL: URL(fileURLWithPath: "/usr/bin/ditto"),
             arguments: ["-x", "-k", zipURL.path, directory.path],
-            environment: ProxySupport.childEnvironment(proxy: proxy),
+            environment: proxy.childEnvironment(),
             timeout: 180
         )
         guard result.exitCode == 0 else {
             throw ToolError.invalidArchive(result.stderr.trimmingCharacters(in: .whitespacesAndNewlines))
         }
+    }
+
+    public static func gunzip(archive: URL, to destination: URL) async throws {
+        let result = try await ProcessRunner.runToFile(
+            executableURL: URL(fileURLWithPath: "/usr/bin/gzip"),
+            arguments: ["-dc", archive.path],
+            outputFileURL: destination,
+            timeout: 180
+        )
+        guard result.exitCode == 0 else {
+            try? FileManager.default.removeItem(at: destination)
+            throw ToolError.invalidArchive("gzip 解压失败：\(result.stderr.trimmingCharacters(in: .whitespacesAndNewlines))")
+        }
+    }
+}
+
+public enum MachOCompatibility {
+    public static func minimumMacOSVersion(otoolOutput: String) -> String? {
+        let lines = otoolOutput.components(separatedBy: .newlines)
+        for (index, line) in lines.enumerated() {
+            if line.contains("LC_BUILD_VERSION") {
+                for following in lines.dropFirst(index + 1).prefix(8) {
+                    let trimmed = following.trimmingCharacters(in: .whitespaces)
+                    if trimmed.hasPrefix("minos ") {
+                        return String(trimmed.dropFirst("minos ".count)).components(separatedBy: " ").first
+                    }
+                }
+            }
+            if line.contains("LC_VERSION_MIN_MACOSX") {
+                for following in lines.dropFirst(index + 1).prefix(6) {
+                    let trimmed = following.trimmingCharacters(in: .whitespaces)
+                    if trimmed.hasPrefix("version ") {
+                        return String(trimmed.dropFirst("version ".count)).components(separatedBy: " ").first
+                    }
+                }
+            }
+        }
+        return nil
+    }
+
+    public static func minimumMacOSVersion(ofBinaryAt binaryURL: URL) async -> String? {
+        guard let result = try? await ProcessRunner.run(
+            executableURL: URL(fileURLWithPath: "/usr/bin/otool"),
+            arguments: ["-l", binaryURL.path],
+            timeout: 20
+        ), result.exitCode == 0 else {
+            return nil
+        }
+        return minimumMacOSVersion(otoolOutput: result.stdout)
     }
 }

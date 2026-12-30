@@ -5,7 +5,8 @@ struct NetworkSettingsSheet: View {
     @EnvironmentObject private var viewModel: AppViewModel
     @Environment(\.dismiss) private var dismiss
 
-    @State private var proxyDraft = ""
+    @State private var modeDraft: ProxyMode = .system
+    @State private var manualDraft = ""
     @State private var validationError = ""
 
     var body: some View {
@@ -14,15 +15,28 @@ struct NetworkSettingsSheet: View {
                 .font(.system(size: 18, weight: .semibold))
 
             VStack(alignment: .leading, spacing: 8) {
-                Text("网络代理（可选）")
+                Text("网络代理")
                     .font(.system(size: 13, weight: .semibold))
-                TextField("例如 http://127.0.0.1:7897", text: $proxyDraft)
-                    .textFieldStyle(.roundedBorder)
-                    .font(.system(size: 13))
-                Text("用于下载/更新工具、解析视频和下载视频。支持 http、https、socks5 格式；留空则按系统默认网络直连。")
+
+                Picker("代理方式", selection: $modeDraft) {
+                    ForEach(ProxyMode.allCases, id: \.self) { mode in
+                        Text(mode.displayName).tag(mode)
+                    }
+                }
+                .labelsHidden()
+                .pickerStyle(.radioGroup)
+
+                Text(modeDescription)
                     .font(.system(size: 12))
                     .foregroundStyle(EVDTheme.muted)
                     .fixedSize(horizontal: false, vertical: true)
+
+                if modeDraft == .manual {
+                    TextField("例如 http://127.0.0.1:8080", text: $manualDraft)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 13))
+                }
+
                 if !validationError.isEmpty {
                     Text(validationError)
                         .font(.system(size: 12))
@@ -93,17 +107,30 @@ struct NetworkSettingsSheet: View {
         .background(EVDTheme.background)
         .foregroundStyle(EVDTheme.text)
         .onAppear {
-            proxyDraft = viewModel.settings.proxyURLString
+            modeDraft = viewModel.settings.proxyMode
+            manualDraft = viewModel.settings.proxyURLString
+        }
+        .onValueChange(modeDraft) { _ in
+            validationError = ""
+        }
+    }
+
+    private var modeDescription: String {
+        switch modeDraft {
+        case .system:
+            return "自动使用 macOS「系统设置 → 网络 → 代理」里的配置（含 PAC 和例外列表），下载工具、更新和 yt-dlp 都会走系统代理。一般情况选这项即可。"
+        case .manual:
+            return "使用下方填写的代理地址（支持 http、https、socks5）。适合代理软件只开了本地端口、没开系统代理的情况。"
+        case .direct:
+            return "不经过任何代理直接连接。即使系统设置里已开启代理，下载和 yt-dlp 也会绕过代理直连。"
         }
     }
 
     private func save() {
-        guard ProxySupport.isValid(proxyDraft) else {
-            validationError = "代理格式不正确，请填写类似 http://127.0.0.1:7897 的地址，或留空。"
-            return
-        }
-        if viewModel.updateProxy(proxyDraft) {
+        if viewModel.updateProxy(mode: modeDraft, manualURL: manualDraft) {
             dismiss()
+        } else {
+            validationError = "请填写有效的代理地址，例如 http://127.0.0.1:8080 或 socks5://127.0.0.1:1080。"
         }
     }
 }

@@ -20,7 +20,7 @@ final class SettingsAndServiceTests: XCTestCase {
         let settings = AppSettings(
             ytDlpPath: paths.toolsDirectory.appendingPathComponent("yt-dlp").path,
             downloadDirectory: "/tmp/My Downloads",
-            proxyURLString: "http://127.0.0.1:7897"
+            proxyMode: .manual, proxyURLString: "http://127.0.0.1:7897"
         )
         try store.saveSettings(settings)
         XCTAssertEqual(store.loadSettings(), settings)
@@ -78,10 +78,11 @@ final class SettingsAndServiceTests: XCTestCase {
         let recorder = CallRecorder()
         let service = YtDlpService(runner: { args, proxy, _ in
             recorder.record(args)
-            XCTAssertTrue(proxy == "http://127.0.0.1:7897")
+            XCTAssertEqual(proxy.mode, .manual)
+            XCTAssertEqual(proxy.normalizedManualURL, "http://127.0.0.1:7897")
             return ProcessResult(exitCode: 0, stdout: videoJSON, stderr: "")
         })
-        let cfg = ToolConfiguration(ytDlpPath: "/tools/yt-dlp", ffmpegPath: "/tools/ffmpeg", denoPath: "/tools/deno", downloadDirectory: "/tmp", proxyURLString: "http://127.0.0.1:7897")
+        let cfg = ToolConfiguration(ytDlpPath: "/tools/yt-dlp", ffmpegPath: "/tools/ffmpeg", denoPath: "/tools/deno", downloadDirectory: "/tmp", proxy: .manual("http://127.0.0.1:7897"))
         let outcome = try await service.fetchVideoInfo(urlString: "https://www.youtube.com/watch?v=jNQXAC9IVRw", configuration: cfg)
         XCTAssertFalse(outcome.isPlaylist)
         XCTAssertEqual(outcome.info.title, "Me at the zoo")

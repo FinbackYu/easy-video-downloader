@@ -57,8 +57,8 @@ final class UISnapshotTests: XCTestCase {
         let errorImage = try await renderView(ContentView().environmentObject(vmError).preferredColorScheme(.light), size: NSSize(width: 780, height: 640), settleSeconds: 0.4)
         try writePNG(errorImage, to: outputDir.appendingPathComponent("06-error-banner.png"))
 
-        XCTAssertFalse(vm.updateProxy("ftp://invalid host"))
-        let sheetImage = try await renderView(NetworkSettingsSheet().environmentObject(vm).preferredColorScheme(.light), size: NSSize(width: 500, height: 460), settleSeconds: 0.5)
+        XCTAssertFalse(vm.updateProxy(mode: .manual, manualURL: "ftp://invalid host"))
+        let sheetImage = try await renderView(NetworkSettingsSheet().environmentObject(vm).preferredColorScheme(.light), size: NSSize(width: 500, height: 560), settleSeconds: 0.5)
         try writePNG(sheetImage, to: outputDir.appendingPathComponent("07-network-settings.png"))
     }
 
@@ -129,17 +129,18 @@ final class UISnapshotTests: XCTestCase {
         let errorImage = try await renderView(ContentView().environmentObject(vmError).preferredColorScheme(.light), size: NSSize(width: 780, height: 480), settleSeconds: 0.5)
         try writePNG(errorImage, to: outputDir.appendingPathComponent("06-error.png"))
 
-        let sheetImage = try await renderView(NetworkSettingsSheet().environmentObject(vm).preferredColorScheme(.light), size: NSSize(width: 500, height: 460), settleSeconds: 0.5)
+        let sheetImage = try await renderView(NetworkSettingsSheet().environmentObject(vm).preferredColorScheme(.light), size: NSSize(width: 500, height: 560), settleSeconds: 0.5)
         try writePNG(sheetImage, to: outputDir.appendingPathComponent("07-settings.png"))
     }
 
     private func prepareIsolatedEnvironment(in root: URL) async throws -> AppPaths {
         let paths = AppPaths(rootDirectory: root.appendingPathComponent("appdata", isDirectory: true))
-        let proxy = ProcessInfo.processInfo.environment["EVD_TEST_PROXY"] ?? ""
+        let rawProxy = ProcessInfo.processInfo.environment["EVD_TEST_PROXY"] ?? ""
+        let proxy: ProxyConfig = rawProxy.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? .system : .manual(rawProxy)
         let downloadDir = root.appendingPathComponent("downloads", isDirectory: true).path
         let manager = ToolManager(paths: paths)
 
-        let initialSettings = AppSettings(downloadDirectory: downloadDir, proxyURLString: proxy)
+        let initialSettings = AppSettings(downloadDirectory: downloadDir, proxyMode: proxy.mode, proxyURLString: proxy.manualURL)
         let detected = await manager.detectTools(savedSettings: initialSettings)
         try await manager.installMissingTools(current: detected, proxy: proxy) { _ in }
         let snapshot = await manager.detectTools(savedSettings: initialSettings)
@@ -147,14 +148,15 @@ final class UISnapshotTests: XCTestCase {
             throw NSError(domain: "UISnapshotTests", code: 1, userInfo: [NSLocalizedDescriptionKey: "Tools not ready after setup"])
         }
 
-        let settings = snapshot.configuration(downloadDirectory: downloadDir, proxyURLString: proxy)
+        let cfg = snapshot.configuration(downloadDirectory: downloadDir, proxy: proxy)
         try SettingsStore(paths: paths).saveSettings(AppSettings(
-            ytDlpPath: settings.ytDlpPath,
-            ffmpegPath: settings.ffmpegPath,
-            ffprobePath: settings.ffprobePath,
-            denoPath: settings.denoPath,
+            ytDlpPath: cfg.ytDlpPath,
+            ffmpegPath: cfg.ffmpegPath,
+            ffprobePath: cfg.ffprobePath,
+            denoPath: cfg.denoPath,
             downloadDirectory: downloadDir,
-            proxyURLString: proxy
+            proxyMode: proxy.mode,
+            proxyURLString: proxy.manualURL
         ))
         try SettingsStore(paths: paths).savePreferences(GUIPreferences(autoUpdateTools: false, lastUpdateCheck: Date()))
         return paths
