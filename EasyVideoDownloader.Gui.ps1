@@ -22,7 +22,7 @@ Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, Sys
 
 # The launcher hides the console, so a startup problem needs its own message.
 trap {
-    if (-not $skipWindow) {
+    if (-not $skipWindow -and -not $runSelfTest) {
         $null = [Windows.MessageBox]::Show("The app could not start: $($_.Exception.Message)", 'Easy Video Downloader', 'OK', 'Error')
         [Environment]::Exit(1)
     }
@@ -32,7 +32,7 @@ trap {
 [xml]$xaml = @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="Easy Video Downloader" Width="720" Height="770" MinWidth="560" MinHeight="480"
+        Title="Easy Video Downloader" Width="720" Height="810" MinWidth="560" MinHeight="480"
         WindowStartupLocation="CenterScreen" Background="#F4F6F8"
         FontFamily="Segoe UI" FontSize="14" Foreground="#1B2430" UseLayoutRounding="True">
   <Window.Resources>
@@ -87,7 +87,9 @@ trap {
       </DockPanel>
     </Border>
     <ScrollViewer VerticalScrollBarVisibility="Auto">
-      <StackPanel Margin="20">
+      <StackPanel Margin="20,12,20,20">
+        <ComboBox x:Name="LanguageBox" DisplayMemberPath="Name" HorizontalAlignment="Right" MinWidth="120" Padding="8,4" FontSize="12"
+                  Margin="0,0,0,10" AutomationProperties.Name="Language"/>
         <Border x:Name="SetupPanel" Style="{StaticResource Card}" Visibility="Collapsed">
           <StackPanel>
             <TextBlock Text="One-time setup" FontSize="18" FontWeight="SemiBold"/>
@@ -137,7 +139,7 @@ trap {
                     <GridViewColumn Header="File" Width="50" DisplayMemberBinding="{Binding Container}"/>
                     <GridViewColumn Header="Size" Width="72" DisplayMemberBinding="{Binding Size}"/>
                     <GridViewColumn Header="Video codec" Width="96" DisplayMemberBinding="{Binding VideoCodec}"/>
-                    <GridViewColumn Header="Notes" Width="170" DisplayMemberBinding="{Binding Note}"/>
+                    <GridViewColumn Header="Notes" Width="260" DisplayMemberBinding="{Binding Note}"/>
                   </GridView>
                 </ListView.View>
               </ListView>
@@ -198,6 +200,12 @@ $script:Video = $null
 $script:VideoUrl = ''
 $script:LastFile = ''
 $script:Preferences = Get-Preferences
+$script:Qualities = @()
+$script:ExactFormats = @()
+$script:MessageSource = @{ Text = ''; Kind = 'Info'; Values = @() }
+$script:ToolStatusSource = { '' }
+$script:UpdateResults = @()
+$script:UpdateError = ''
 
 # ---------------------------------------------------------- Background tasks
 
@@ -210,6 +218,12 @@ function Start-BackgroundTask {
         [Parameter(Mandatory = $true)][scriptblock]$OnFailure
     )
 
+    if ($Name -ne 'update') {
+        # Do not briefly show what the previous task last reported.
+        $Ui.ProgressStatus.Text = ''
+        $Ui.ProgressDetail.Text = ''
+        $Ui.ProgressBar.IsIndeterminate = $true
+    }
     $state = New-TaskState
     $runspace = [runspacefactory]::CreateRunspace()
     $runspace.Open()
@@ -250,7 +264,7 @@ function Update-Tasks {
             # yt-dlp explains the real reason in its own error output.
             $reported = Get-FriendlyError (@($task.Shell.Streams.Error | ForEach-Object { [string]$_ }) -join "`n")
             if ($reported) { $failure = $reported }
-            $failure = $failure -replace 'enter U at the video URL prompt to update yt-dlp', 'select "Check now" below to update the tools'
+            $failure = ConvertTo-WindowMessage $failure
         }
         $task.Shell.Dispose()
         $task.Runspace.Dispose()
@@ -260,13 +274,13 @@ function Update-Tasks {
 
     $working = Get-RunningTask @('find', 'download', 'setup')
     if ($working) {
-        $Ui.ProgressStatus.Text = if ($working.State.Cancel) { 'Cancelling...' } else { $working.State.Status }
-        $Ui.ProgressDetail.Text = $working.State.Detail
+        $Ui.ProgressStatus.Text = if ($working.State.Cancel) { Get-LocalText 'Cancelling...' } else { Get-LocalText $working.State.Status }
+        $Ui.ProgressDetail.Text = Get-LocalDetail $working.State.Detail
         $Ui.ProgressBar.IsIndeterminate = $working.State.Percent -lt 0
         if ($working.State.Percent -ge 0) { $Ui.ProgressBar.Value = $working.State.Percent }
     }
     $updating = Get-RunningTask @('update')
-    if ($updating -and $updating.State.Status) { $Ui.ToolStatus.Text = $updating.State.Status }
+    if ($updating -and $updating.State.Status) { $Ui.ToolStatus.Text = Get-LocalText $updating.State.Status }
 }
 
 # ------------------------------------------------------------------ Display
@@ -277,12 +291,83 @@ function Set-Visible {
 }
 
 function Show-Message {
-    param([string]$Text, [ValidateSet('Info', 'Error')][string]$Kind = 'Info')
+    param([string]$Text, [ValidateSet('Info', 'Error')][string]$Kind = 'Info', [string[]]$Values = @())
 
+    # Kept in English so that it can be shown again in another language.
+    $script:MessageSource = @{ Text = $Text; Kind = $Kind; Values = $Values }
     Set-Visible $Ui.MessagePanel ([bool]$Text)
-    $Ui.MessageText.Text = $Text
+    $Ui.MessageText.Text = Get-LocalText $Text @($Values | ForEach-Object { Get-LocalText $_ })
     $Ui.MessagePanel.Background = if ($Kind -eq 'Error') { '#FCE9E8' } else { '#E8F1FA' }
     $Ui.MessageText.Foreground = if ($Kind -eq 'Error') { '#8E1B16' } else { '#0B3E6F' }
+}
+
+function Set-ToolStatus {
+    param([Parameter(Mandatory = $true)][scriptblock]$Source)
+
+    $script:ToolStatusSource = $Source
+    $Ui.ToolStatus.Text = [string](& $Source)
+}
+
+function Get-StaticTexts {
+    param($Element)
+
+    # Collects the English texts written in the window layout.
+    if ($Element -isnot [Windows.DependencyObject]) { return }
+    foreach ($property in @('Text', 'Content', 'Header')) {
+        if (($property -eq 'Text') -and ($Element -isnot [Windows.Controls.TextBlock])) { continue }
+        $member = $Element.PSObject.Properties[$property]
+        if ($member -and ($member.Value -is [string]) -and $member.Value) {
+            [pscustomobject]@{ Element = $Element; Property = $property; Text = $member.Value }
+        }
+    }
+    $accessibleName = [Windows.Automation.AutomationProperties]::GetName($Element)
+    if ($accessibleName) { [pscustomobject]@{ Element = $Element; Property = 'AccessibleName'; Text = $accessibleName } }
+    foreach ($child in [Windows.LogicalTreeHelper]::GetChildren($Element)) { Get-StaticTexts $child }
+}
+
+function Update-ChoiceTexts {
+    # The lists hold translated copies, so the originals stay in English.
+    $quality = $Ui.QualityBox.SelectedIndex
+    $Ui.QualityBox.ItemsSource = @(foreach ($item in $script:Qualities) {
+        $copy = $item | Select-Object *
+        $copy.Label = Get-LocalText $item.Label
+        $copy
+    })
+    $Ui.QualityBox.SelectedIndex = $quality
+
+    $exact = $Ui.FormatList.SelectedIndex
+    $Ui.FormatList.ItemsSource = @(foreach ($item in $script:ExactFormats) {
+        $copy = $item | Select-Object *
+        $copy.Type = Get-LocalText $item.Type
+        $copy.Note = @([string]$item.Note -split ', ' | ForEach-Object { Get-LocalText $_ }) -join ', '
+        $copy
+    })
+    $Ui.FormatList.SelectedIndex = $exact
+}
+
+function Update-SetupText {
+    if (-not $script:Setup) { return }
+    $missing = @(Get-MissingTools $script:Setup)
+    $Ui.SetupText.Text = Get-LocalText 'To download videos, this app uses free, well-known tools. Still needed: {0}. Automatic setup downloads them from their official sources and checks each download. This can take a few minutes.' @($missing -join ', ')
+}
+
+function Set-WindowLanguage {
+    param([string]$Code)
+
+    Select-Language $Code
+    $script:Window.Language = [Windows.Markup.XmlLanguage]::GetLanguage($script:LanguageCode)
+    foreach ($item in $script:StaticTexts) {
+        $translated = Get-LocalText $item.Text
+        if ($item.Property -eq 'AccessibleName') {
+            [Windows.Automation.AutomationProperties]::SetName($item.Element, $translated)
+        } else {
+            $item.Element.($item.Property) = $translated
+        }
+    }
+    Update-ChoiceTexts
+    Update-SetupText
+    Show-Message $script:MessageSource.Text $script:MessageSource.Kind $script:MessageSource.Values
+    Set-ToolStatus $script:ToolStatusSource
 }
 
 function Test-SetupReady {
@@ -312,7 +397,7 @@ function Save-Setup {
         Save-Configuration -YtDlpPath $script:Setup.YtDlpPath -FfmpegPath $script:Setup.FfmpegPath `
             -DenoPath $script:Setup.DenoPath -DownloadDirectory $script:Setup.DownloadDirectory
     } catch {
-        Show-Message "Your settings could not be saved: $($_.Exception.Message)" 'Error'
+        Show-Message 'Your settings could not be saved: {0}' 'Error' @($_.Exception.Message)
     }
 }
 
@@ -325,13 +410,12 @@ function Complete-Setup {
     }
     $missing = @(Get-MissingTools $Setup)
     if ($missing.Count -gt 0) {
-        $Ui.SetupText.Text = "To download videos, this app uses free, well-known tools. Still needed: $($missing -join ', '). " +
-            'Automatic setup downloads them from their official sources and checks each download. This can take a few minutes.'
-        $Ui.ToolStatus.Text = 'Setup is needed.'
+        Update-SetupText
+        Set-ToolStatus { Get-LocalText 'Setup is needed.' }
         return
     }
     Save-Setup
-    $Ui.ToolStatus.Text = 'Tools are ready.'
+    Set-ToolStatus { Get-LocalText 'Tools are ready.' }
     $null = $Ui.UrlBox.Focus()
     if (Test-UpdateDue $script:Preferences) { Start-ToolUpdate }
 }
@@ -352,7 +436,7 @@ function Start-Setup {
                 $script:Setup = [pscustomobject]@{ YtDlpPath = ''; FfmpegPath = ''; DenoPath = ''; DownloadDirectory = '' }
                 Complete-Setup $script:Setup
             }
-            Show-Message "Setup did not finish: $Message" 'Error'
+            Show-Message 'Setup did not finish: {0}' 'Error' @($Message)
         }
 }
 
@@ -362,15 +446,18 @@ function Start-ToolUpdate {
         -Body { param($Configuration) Update-AllTools $Configuration $Shared $State } `
         -OnSuccess {
             param($Result)
-            $Ui.ToolStatus.Text = Format-UpdateSummary $Result
-            $Ui.ToolStatus.ToolTip = (@($Result | ForEach-Object { "$($_.Tool): $($_.Result) ($($_.Detail))" }) -join "`n")
+            $script:UpdateResults = @($Result)
+            Set-ToolStatus {
+                $Ui.ToolStatus.ToolTip = @($script:UpdateResults | ForEach-Object { "$($_.Tool): $(Get-LocalText $_.Result) ($(Get-LocalText $_.Detail))" }) -join "`n"
+                Format-UpdateSummary $script:UpdateResults
+            }
             # After a failure, the next start tries again.
             if (@($Result | Where-Object { $_.Result -eq 'failed' }).Count -eq 0) {
                 $script:Preferences.LastUpdateCheck = [datetime]::UtcNow.ToString('yyyy-MM-dd HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture)
                 Save-Preferences $script:Preferences
             }
         } `
-        -OnFailure { param($Message) $Ui.ToolStatus.Text = "Updates could not be checked: $Message" }
+        -OnFailure { param($Message) $script:UpdateError = $Message; Set-ToolStatus { Get-LocalText 'Updates could not be checked: {0}' @(Get-LocalText $script:UpdateError) } }
 }
 
 # ------------------------------------------------------------ Find a video
@@ -409,7 +496,7 @@ function Show-Video {
     }
     $script:Video = $Information
     $title = Get-PropertyValue $Information 'title'
-    $Ui.VideoTitle.Text = if ($title) { [string]$title } else { 'Untitled video' }
+    $Ui.VideoTitle.Text = if ($title) { [string]$title } else { Get-LocalText 'Untitled video' }
     $Ui.VideoDetail.Text = (@((Get-PropertyValue $Information 'uploader'), (Format-Duration (Get-PropertyValue $Information 'duration'))) |
         Where-Object { $_ }) -join '  -  '
 
@@ -430,18 +517,20 @@ function Show-Video {
     }
 
     $choices = @(Get-QualityChoices $Information)
-    $Ui.QualityBox.ItemsSource = $choices
+    $script:Qualities = $choices
     $preferred = 0
     for ($i = 0; $i -lt $choices.Count; $i++) {
         if ($choices[$i].Label -like '*MP4*') { $preferred = $i; break }
     }
-    $Ui.QualityBox.SelectedIndex = $preferred
 
     # The first two entries are the terminal app's own shortcuts. yt-dlp lists
     # the best formats last, so the order is reversed.
     $exactFormats = @(Get-FormatChoices $Information | Select-Object -Skip 2)
     [array]::Reverse($exactFormats)
-    $Ui.FormatList.ItemsSource = $exactFormats
+    $script:ExactFormats = $exactFormats
+    Update-ChoiceTexts
+    $Ui.QualityBox.SelectedIndex = $preferred
+    $Ui.FormatList.SelectedIndex = -1
     $Ui.FormatExpander.IsExpanded = $false
 
     if ($IsPlaylist) {
@@ -478,7 +567,7 @@ function Start-Download {
         -OnSuccess {
             param($Result, $State)
             $script:LastFile = $State.FilePath
-            $Ui.DoneText.Text = if ($State.FilePath) { [IO.Path]::GetFileName($State.FilePath) } else { "Saved in $($script:Setup.DownloadDirectory)" }
+            $Ui.DoneText.Text = if ($State.FilePath) { [IO.Path]::GetFileName($State.FilePath) } else { Get-LocalText 'Saved in {0}' @($script:Setup.DownloadDirectory) }
             Set-Visible $Ui.DonePanel $true
             $Ui.DonePanel.BringIntoView()
         } `
@@ -516,6 +605,21 @@ function Select-Folder {
 
 # ------------------------------------------------------------------- Events
 
+$script:StaticTexts = @(Get-StaticTexts $script:Window | Where-Object { $_.Element -ne $script:Window })
+$script:StaticTexts += @($Ui.FormatList.View.Columns | ForEach-Object { [pscustomobject]@{ Element = $_; Property = 'Header'; Text = [string]$_.Header } })
+
+# The first start follows Windows; after that, the user's own choice is kept.
+$startLanguage = if ($script:Preferences.Language) { $script:Preferences.Language } else { (Get-UICulture).Name }
+Set-WindowLanguage $startLanguage
+$Ui.LanguageBox.ItemsSource = @((Get-LanguageCatalog).Values)
+$Ui.LanguageBox.SelectedItem = (Get-LanguageCatalog)[$script:LanguageCode]
+$Ui.LanguageBox.Add_SelectionChanged({
+    if (-not $Ui.LanguageBox.SelectedItem) { return }
+    Set-WindowLanguage $Ui.LanguageBox.SelectedItem.Code
+    $script:Preferences.Language = $script:LanguageCode
+    Save-Preferences $script:Preferences
+})
+
 $Ui.AutoUpdateBox.IsChecked = $script:Preferences.AutoUpdate
 $Ui.AutoUpdateBox.Add_Click({
     $script:Preferences.AutoUpdate = [bool]$Ui.AutoUpdateBox.IsChecked
@@ -539,7 +643,7 @@ $Ui.PasteButton.Add_Click({
 $Ui.DownloadButton.Add_Click({ Start-Download })
 $Ui.CancelButton.Add_Click({ Stop-Download })
 $Ui.FolderButton.Add_Click({
-    $folder = Select-Folder 'Choose where to save your videos' $script:Setup.DownloadDirectory
+    $folder = Select-Folder (Get-LocalText 'Choose where to save your videos') $script:Setup.DownloadDirectory
     if ($folder) {
         $script:Setup.DownloadDirectory = $folder
         Save-Setup
@@ -558,7 +662,7 @@ $Ui.InstallButton.Add_Click({
     Start-Setup -Body { param($Setup) Install-MissingTools $Setup } -Arguments @{ Setup = $script:Setup }
 })
 $Ui.LocateButton.Add_Click({
-    $folder = Select-Folder 'Choose the folder that contains yt-dlp, FFmpeg and Deno' ''
+    $folder = Select-Folder (Get-LocalText 'Choose the folder that contains yt-dlp, FFmpeg and Deno') ''
     if ($folder) {
         $script:SetupMessage = 'Some tools were not found in that folder. Choose another folder, or let the app install the rest.'
         Start-Setup -Body { param($Setup, $Directory) $State.Status = 'Looking for the tools...'; Find-ToolsInDirectory $Setup $Directory } `
@@ -574,7 +678,7 @@ $script:Window.Add_Closing({
         return
     }
     if (Get-RunningTask @('download')) {
-        $answer = [Windows.MessageBox]::Show($script:Window, 'A download is still running. Stop it and close the app?', 'Easy Video Downloader', 'YesNo', 'Question')
+        $answer = [Windows.MessageBox]::Show($script:Window, (Get-LocalText 'A download is still running. Stop it and close the app?'), 'Easy Video Downloader', 'YesNo', 'Question')
         if ($answer -ne 'Yes') { $EventInfo.Cancel = $true; return }
         Stop-Download
     }
@@ -582,7 +686,7 @@ $script:Window.Add_Closing({
 $script:Window.Dispatcher.Add_UnhandledException({
     param($Source, $EventInfo)
     $EventInfo.Handled = $true
-    Show-Message "Something went wrong: $($EventInfo.Exception.Message)" 'Error'
+    Show-Message 'Something went wrong: {0}' 'Error' @($EventInfo.Exception.Message)
 })
 
 $script:Timer = New-Object Windows.Threading.DispatcherTimer
@@ -591,7 +695,7 @@ $script:Timer.Add_Tick({ Update-Tasks })
 $script:Window.Add_Loaded({
     $script:Timer.Start()
     $script:SetupMessage = ''
-    $Ui.ToolStatus.Text = 'Checking tools...'
+    Set-ToolStatus { Get-LocalText 'Checking tools...' }
     Start-Setup -Body { $State.Status = 'Getting ready...'; Get-ToolSetup }
 })
 

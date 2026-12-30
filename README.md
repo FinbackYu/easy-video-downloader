@@ -12,6 +12,7 @@ Paste a video link, pick a quality, and select **Download**. The app installs th
 - Simple choices such as **1080p MP4** and **Audio only (MP3)**, with exact formats for those who want them
 - Progress, speed and time left, with a Cancel button
 - Keeps yt-dlp, Deno and FFmpeg up to date automatically
+- Available in English, Simplified Chinese, Spanish, Russian and French
 
 - Guided first-run setup
 - Uses an existing yt-dlp and FFmpeg installation, or installs both automatically
@@ -72,6 +73,14 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\EasyVideoDownloader.ps
 5. Select **Download**. When it finishes, **Show in folder** opens the file's location.
 
 A cancelled download leaves a `.part` file. Download the same video again to continue it.
+
+### Languages
+
+The window starts in your Windows language if it is available, and in English otherwise. Use the list at the top right to change it; the app remembers your choice.
+
+Error messages that come from yt-dlp or a website stay in English. The terminal version is in English only.
+
+All translations are in `EasyVideoDownloader.Languages.json`. To correct one, edit the text on the right of the colon and keep placeholders such as `{0}`. To add a language, copy a whole language block, change its code and name, translate its texts, and add the code to the list in `Invoke-LanguageSelfTest`. The [developer check](#developer-check) reports missing texts.
 
 ### Automatic updates
 
@@ -185,7 +194,7 @@ The file contains only local program and download-directory paths. It does not c
 
 If a saved executable is moved or removed, the app detects the problem and starts setup again.
 
-The window keeps its automatic-update choice and the time of the last check in `gui-settings.json` in the same folder.
+The window keeps its language, its automatic-update choice and the time of the last check in `gui-settings.json` in the same folder.
 
 ## Updating
 
@@ -256,6 +265,7 @@ Automatic setup retrieves the executables over HTTPS from the sources listed abo
 | `Start Easy Video Downloader (Terminal).cmd` | Opens the terminal version |
 | `EasyVideoDownloader.Gui.ps1` | The window |
 | `EasyVideoDownloader.Engine.ps1` | Quality choices, downloads and tool updates used by the window |
+| `EasyVideoDownloader.Languages.json` | Translations used by the window |
 | `EasyVideoDownloader.ps1` | Terminal version, and the setup and yt-dlp functions both versions share |
 | `README.md` | Installation and usage documentation |
 
@@ -271,6 +281,10 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\EasyVideoDownloader.Gu
 Set the environment variable `EASY_VIDEO_DOWNLOADER_HOME` to a folder to test with separate settings and tools.
 
 The checks cover URL validation, format conversion, video-only audio pairing, formats with unreported codecs, missing format lists, size formatting, filtering of unsupported storyboard entries, trailing-backslash handling for folder paths, Deno version detection and argument passing, playlist handling, download arguments, and the setup menu, Deno offer and download-folder prompts (using scripted answers).
+
+## License
+
+This project is available under the [MIT License](LICENSE).
 
 ## Third-party software
 

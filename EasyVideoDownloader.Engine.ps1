@@ -8,6 +8,104 @@ $script:PreferencesPath = Join-Path $script:ConfigDirectory 'gui-settings.json'
 $script:FfmpegVersionUrl = 'https://www.gyan.dev/ffmpeg/builds/release-version'
 $script:DenoVersionUrl = 'https://dl.deno.land/release-latest.txt'
 
+# ----------------------------------------------------------------- Languages
+
+# The code is written in English, and each English text is also the key of its
+# translations. Background tasks report in English; the window translates.
+$script:LanguagePath = Join-Path $PSScriptRoot 'EasyVideoDownloader.Languages.json'
+$script:LanguageCatalog = $null
+$script:LanguageCode = 'en'
+$script:LanguageStrings = $null
+$script:LanguagePatterns = @()
+
+function Get-LanguageCatalog {
+    if ($null -ne $script:LanguageCatalog) { return $script:LanguageCatalog }
+
+    $catalog = New-Object System.Collections.Specialized.OrderedDictionary
+    $catalog['en'] = [pscustomobject]@{ Code = 'en'; Name = 'English'; Strings = $null }
+    try {
+        # Read as UTF-8 explicitly, because Windows PowerShell assumes otherwise.
+        $data = [IO.File]::ReadAllText($script:LanguagePath, [Text.Encoding]::UTF8) | ConvertFrom-Json
+        foreach ($language in $data.PSObject.Properties) {
+            $strings = New-Object 'System.Collections.Generic.Dictionary[string,string]'
+            foreach ($entry in $language.Value.strings.PSObject.Properties) { $strings[$entry.Name] = [string]$entry.Value }
+            $catalog[$language.Name] = [pscustomobject]@{ Code = $language.Name; Name = [string]$language.Value.name; Strings = $strings }
+        }
+    } catch {
+        # Without a readable translation file the app still works in English.
+    }
+    $script:LanguageCatalog = $catalog
+    return $catalog
+}
+
+function Resolve-Language {
+    param([string]$Code)
+
+    # "es-MX" uses "es", and every kind of Chinese uses the one available.
+    $codes = @((Get-LanguageCatalog).Keys)
+    $family = ($Code -split '-')[0]
+    foreach ($candidate in $codes) { if ($candidate -eq $Code) { return $candidate } }
+    foreach ($candidate in $codes) { if ($family -and (($candidate -split '-')[0] -eq $family)) { return $candidate } }
+    return 'en'
+}
+
+function Select-Language {
+    param([string]$Code)
+
+    $script:LanguageCode = Resolve-Language $Code
+    $script:LanguageStrings = (Get-LanguageCatalog)[$script:LanguageCode].Strings
+    $script:LanguagePatterns = @()
+    if ($script:LanguageStrings) {
+        # Finished messages such as "Updating Deno to 2.9.10..." are recognised
+        # by their template. The two shortest templates would match too much.
+        $script:LanguagePatterns = @(foreach ($key in $script:LanguageStrings.Keys) {
+            if (($key -match '\{\d\}') -and (@('{0} of {1}', '{0} left') -notcontains $key)) {
+                [pscustomobject]@{
+                    Key   = $key
+                    Regex = New-Object regex ('^' + ([regex]::Escape($key) -replace '\\\{(\d)\}', '(?<v$1>.+?)') + '$'), 'Singleline'
+                }
+            }
+        })
+    }
+}
+
+function Get-LocalText {
+    param([string]$Text, [object[]]$Values = @())
+
+    $result = $Text
+    if ($script:LanguageStrings -and $Text) {
+        if ($script:LanguageStrings.ContainsKey($Text)) {
+            $result = $script:LanguageStrings[$Text]
+        } elseif ($Values.Count -eq 0) {
+            foreach ($pattern in $script:LanguagePatterns) {
+                $match = $pattern.Regex.Match($Text)
+                if ($match.Success) {
+                    $found = @(for ($i = 0; $match.Groups["v$i"].Success; $i++) { Get-LocalText $match.Groups["v$i"].Value })
+                    return (Get-LocalText $pattern.Key $found)
+                }
+            }
+            if ($Text.Contains("`n")) {
+                return (@($Text -split "`n" | ForEach-Object { Get-LocalText $_ }) -join "`n")
+            }
+        }
+    }
+    for ($i = 0; $i -lt $Values.Count; $i++) { $result = $result.Replace("{$i}", [string]$Values[$i]) }
+    return $result
+}
+
+function Get-LocalDetail {
+    param([string]$Detail)
+
+    # "1.0 MB of 6.2 MB  -  410 KB/s  -  0:12 left"
+    return (@($Detail -split '  -  ' | ForEach-Object {
+        if ($_ -match '^(.+) of (.+)$') { Get-LocalText '{0} of {1}' @($Matches[1], $Matches[2]) }
+        elseif ($_ -match '^(.+) left$') { Get-LocalText '{0} left' @($Matches[1]) }
+        else { $_ }
+    }) -join '  -  ')
+}
+
+# ------------------------------------------------------------- Shared state
+
 function New-TaskState {
     # Shared between a background task and the window that shows its progress.
     return [hashtable]::Synchronized(@{
@@ -36,7 +134,7 @@ function Enter-ToolLock {
 # ---------------------------------------------------------------- Preferences
 
 function Get-Preferences {
-    $preferences = [pscustomobject]@{ AutoUpdate = $true; LastUpdateCheck = '' }
+    $preferences = [pscustomobject]@{ AutoUpdate = $true; LastUpdateCheck = ''; Language = '' }
     try {
         if (Test-Path -LiteralPath $script:PreferencesPath -PathType Leaf) {
             $saved = Get-Content -LiteralPath $script:PreferencesPath -Raw | ConvertFrom-Json
@@ -44,6 +142,8 @@ function Get-Preferences {
             if ($null -ne $autoUpdate) { $preferences.AutoUpdate = [bool]$autoUpdate }
             $lastCheck = Get-PropertyValue $saved 'LastUpdateCheck'
             if ($lastCheck) { $preferences.LastUpdateCheck = [string]$lastCheck }
+            $language = Get-PropertyValue $saved 'Language'
+            if ($language) { $preferences.Language = [string]$language }
         }
     } catch {
         # Unreadable preferences fall back to the defaults.
@@ -234,6 +334,13 @@ function Get-FriendlyError {
         $message += "`nVideos that need an account are not supported yet."
     }
     return $message
+}
+
+function ConvertTo-WindowMessage {
+    param([string]$Text)
+
+    # The terminal app's advice mentions a key that the window does not have.
+    return ($Text -replace 'enter U at the video URL prompt to update yt-dlp', 'select "Check now" below to update the tools')
 }
 
 # ----------------------------------------------------------------- Downloads
@@ -537,9 +644,9 @@ function Format-UpdateSummary {
     $updated = @($Results | Where-Object { $_.Result -eq 'updated' } | ForEach-Object { "$($_.Tool) $($_.Detail)" })
     $failed = @($Results | Where-Object { $_.Result -eq 'failed' } | ForEach-Object { $_.Tool })
     $parts = @()
-    if ($updated.Count -gt 0) { $parts += "Updated: $($updated -join ', ')." }
-    if ($failed.Count -gt 0) { $parts += "Could not update: $($failed -join ', ')." }
-    if ($parts.Count -eq 0) { $parts += 'Tools are up to date.' }
+    if ($updated.Count -gt 0) { $parts += Get-LocalText 'Updated: {0}.' @($updated -join ', ') }
+    if ($failed.Count -gt 0) { $parts += Get-LocalText 'Could not update: {0}.' @($failed -join ', ') }
+    if ($parts.Count -eq 0) { $parts += Get-LocalText 'Tools are up to date.' }
     return ($parts -join ' ')
 }
 
@@ -550,7 +657,84 @@ function Assert-Equal {
     if ([string]$Actual -cne [string]$Expected) { throw "Self-test failed: $What - expected '$Expected', got '$Actual'." }
 }
 
+function Get-ReportedTexts {
+    param([string]$Path, [scriptblock]$Include)
+
+    # Finds the texts that functions report: thrown errors, statuses, and texts
+    # passed to the translating functions. Variables are replaced by "X1".
+    $ast = [Management.Automation.Language.Parser]::ParseFile($Path, [ref]$null, [ref]$null)
+    foreach ($node in $ast.FindAll({ param($n) ($n -is [Management.Automation.Language.StringConstantExpressionAst]) -or ($n -is [Management.Automation.Language.ExpandableStringExpressionAst]) }, $true)) {
+        $function = $node.Parent
+        while ($function -and ($function -isnot [Management.Automation.Language.FunctionDefinitionAst])) { $function = $function.Parent }
+        if (-not (& $Include $(if ($function) { $function.Name } else { '' }))) { continue }
+
+        $reported = $false
+        if ($node.Parent -is [Management.Automation.Language.CommandAst]) {
+            $elements = $node.Parent.CommandElements
+            $reported = (@('Write-Status', 'Get-LocalText', 'Show-Message') -contains $node.Parent.GetCommandName()) -and ($elements[1] -eq $node)
+        } elseif ($node.Parent -is [Management.Automation.Language.CommandExpressionAst]) {
+            $statement = $node.Parent.Parent
+            if ($statement -is [Management.Automation.Language.PipelineAst]) { $statement = $statement.Parent }
+            $reported = ($statement -is [Management.Automation.Language.ThrowStatementAst]) -or
+                (($statement -is [Management.Automation.Language.AssignmentStatementAst]) -and ($statement.Left.Extent.Text -eq '$State.Status'))
+        }
+        if (-not $reported -or -not $node.Value -or ($node.Value -eq 'Cancelled.')) { continue }
+
+        $text = $node.Value
+        if ($node -is [Management.Automation.Language.ExpandableStringExpressionAst]) {
+            foreach ($nested in $node.NestedExpressions) { $text = $text.Replace($nested.Extent.Text, 'X1') }
+        }
+        ConvertTo-WindowMessage $text
+    }
+}
+
+function Invoke-LanguageSelfTest {
+    $catalog = Get-LanguageCatalog
+    Assert-Equal (@($catalog.Keys) -join ',') 'en,zh-CN,es,ru,fr' 'available languages'
+
+    # Every language has the same texts with the same placeholders.
+    $reference = $catalog['es'].Strings
+    foreach ($language in @($catalog.Values | Where-Object { $_.Strings })) {
+        Assert-Equal $language.Strings.Count $reference.Count "number of texts in $($language.Code)"
+        foreach ($key in $reference.Keys) {
+            if (-not $language.Strings.ContainsKey($key) -or -not $language.Strings[$key].Trim()) { throw "Self-test failed: '$key' is not translated in $($language.Code)." }
+            $placeholders = { param($value) (@([regex]::Matches($value, '\{\d\}') | ForEach-Object { $_.Value } | Sort-Object) -join '') }
+            Assert-Equal (& $placeholders $language.Strings[$key]) (& $placeholders $key) "placeholders of '$key' in $($language.Code)"
+        }
+    }
+
+    # Every text the window can show is in the translation file.
+    $guiPath = Join-Path $PSScriptRoot 'EasyVideoDownloader.Gui.ps1'
+    $shared = @('Test-DownloadedFileHash', 'Remove-AppTempDirectoryQuietly', 'Save-VerifiedDownload', 'Install-JavaScriptRuntime',
+        'Install-ToolsTo', 'Invoke-YtDlpInformation', 'Get-VideoInformation')
+    $texts = @(Get-ReportedTexts (Join-Path $PSScriptRoot 'EasyVideoDownloader.ps1') { param($name) $shared -contains $name })
+    $texts += @(Get-ReportedTexts $PSCommandPath { param($name) $name -and ($name -notmatch 'SelfTest|^Assert-') })
+    $texts += @(Get-ReportedTexts $guiPath { $true })
+    $source = [IO.File]::ReadAllText($guiPath)
+    $texts += @([regex]::Matches($source, '(?m)\s(?:Text|Content|Header|AutomationProperties\.Name)="([^"{]+)"') | ForEach-Object { $_.Groups[1].Value })
+    if ($texts.Count -lt 80) { throw "Self-test failed: only $($texts.Count) window texts were found." }
+    Select-Language 'ru'
+    foreach ($text in $texts) {
+        if (-not $reference.ContainsKey($text) -and ((Get-LocalText $text) -ceq $text)) { throw "Self-test failed: '$text' has no translations." }
+    }
+
+    # Choosing and using a language
+    foreach ($case in @(@('es-MX', 'es'), @('zh-TW', 'zh-CN'), @('fr', 'fr'), @('de-DE', 'en'), @('', 'en'))) {
+        Assert-Equal (Resolve-Language $case[0]) $case[1] "language for '$($case[0])'"
+    }
+    Select-Language 'es'
+    Assert-Equal (Get-LocalText 'Cancel') 'Cancelar' 'plain translation'
+    Assert-Equal (Get-LocalText 'Updating Deno to 2.9.10...') 'Actualizando Deno a 2.9.10...' 'finished message'
+    Assert-Equal (Get-LocalText 'Site message') 'Site message' 'unknown text'
+    Assert-Equal (Get-LocalText "Site message`nVideos that need an account are not supported yet.").Split("`n")[1] $reference['Videos that need an account are not supported yet.'] 'second line'
+    Assert-Equal (Get-LocalDetail '1.0 MB of 2.0 MB  -  1.0 MB/s  -  0:12 left') '1.0 MB de 2.0 MB  -  1.0 MB/s  -  quedan 0:12' 'progress detail'
+    Select-Language 'en'
+    Assert-Equal (Get-LocalText 'Saved in {0}' @('C:\{1}')) 'Saved in C:\{1}' 'English text'
+}
+
 function Invoke-EngineSelfTest {
+    Invoke-LanguageSelfTest
+
     # Quality choices follow the short side, and never offer more than exists.
     $video = { param($w, $h) [pscustomobject]@{ format_id = "$h"; ext = 'mp4'; vcodec = 'avc1'; acodec = 'none'; width = $w; height = $h } }
     $labels = { param($information) (@(Get-QualityChoices $information) | ForEach-Object { ($_.Label -split ' \(')[0] }) -join ',' }
