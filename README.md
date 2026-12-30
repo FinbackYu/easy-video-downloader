@@ -19,6 +19,7 @@ Paste a video URL, review the formats offered by the website, and choose an opti
 - Automatically adds the best audio when a video-only format is selected
 - Uses FFmpeg to merge separate streams
 - Remembers tool locations and the preferred download folder
+- Updates yt-dlp from inside the app with a single key
 - Requires no Python or Node.js installation and does not modify the Windows `PATH`
 
 ## Requirements
@@ -81,7 +82,7 @@ The app downloads:
 
 Each download is checked against its published SHA-256 checksum before anything is installed. This catches incomplete or corrupted downloads. The FFmpeg checksum is published on the same site as the archive, so it confirms the file arrived intact rather than proving who built it. `yt-dlp.exe`, `ffmpeg.exe`, `ffprobe.exe`, and `deno.exe` are placed together in the selected directory. Temporary installation files are removed afterward.
 
-Finally, select where completed videos should be saved. Press Enter to use the normal Windows `Downloads` folder.
+Finally, select where completed videos should be saved. Press Enter to use your Windows `Downloads` folder, including when it has been moved to another drive. The app remembers this folder and does not ask again; enter `F` at the video URL prompt to change it.
 
 ### JavaScript runtime
 
@@ -135,6 +136,8 @@ A `?` in the Size column means that the website did not provide a reliable size 
 
 | Input | Location | Action |
 | --- | --- | --- |
+| `F` | Video URL prompt | Change the download folder |
+| `U` | Video URL prompt | Update yt-dlp |
 | `S` | Video URL prompt | Run setup again to change or refresh the tool installation and download folder |
 | `Q` | Video URL prompt | Close the app |
 | `C` | Format selection prompt | Cancel the current video and return to the URL prompt |
@@ -153,9 +156,13 @@ If a saved executable is moved or removed, the app detects the problem and start
 
 ## Updating
 
-### Update yt-dlp and FFmpeg
+### Update yt-dlp
 
-Enter `S` at the video URL prompt, choose automatic setup, and select the existing tools directory. The downloaded files are checked against their published checksums before replacing the older copies.
+Websites change often, so yt-dlp needs regular updates. Enter `U` at the video URL prompt to update it with yt-dlp's built-in updater. If yt-dlp was installed with a package manager, update it there instead.
+
+### Update all tools
+
+To refresh FFmpeg and Deno as well, enter `S` at the video URL prompt, choose automatic setup, and select the existing tools directory. The downloaded files are checked against their published checksums before replacing the older copies.
 
 ### Update this project
 
@@ -181,7 +188,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\EasyVideoDownloader.ps
 
 - Confirm that the complete URL opens in a normal browser.
 - Confirm that the computer is connected to the internet.
-- Enter `S` and use automatic setup to refresh yt-dlp.
+- Enter `U` to update yt-dlp.
 - The current app does not collect browser cookies or account credentials, so login-only, paid, age-restricted, or otherwise protected media may not work.
 - Website changes can temporarily break yt-dlp support until yt-dlp is updated.
 
@@ -199,7 +206,8 @@ Automatic setup retrieves the executables over HTTPS from the sources listed abo
 
 ## Current limitations
 
-- The app downloads one video at a time and deliberately disables playlist downloads.
+- The app downloads one video at a time. For a playlist or channel link, it offers to download only the first video.
+- When the app has its own Deno, personal yt-dlp configuration files are ignored, so options set there, such as a proxy or cookies, do not apply. Without Deno they are still read, because they may set another JavaScript runtime.
 - There is no graphical desktop interface; interaction happens in a guided terminal window.
 - Browser-cookie and account-login workflows are not currently included.
 - Available formats, codecs, and estimated sizes depend entirely on information supplied by the source website.
@@ -221,7 +229,7 @@ Run the built-in tests without opening the interactive workflow:
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\EasyVideoDownloader.ps1 -SelfTest
 ```
 
-The checks cover URL validation, format conversion, video-only audio pairing, formats with unreported codecs, missing format lists, size formatting, filtering of unsupported storyboard entries, trailing-backslash handling for folder paths, Deno version detection and argument passing, and the setup menu, Deno offer and download-folder prompts (using scripted answers).
+The checks cover URL validation, format conversion, video-only audio pairing, formats with unreported codecs, missing format lists, size formatting, filtering of unsupported storyboard entries, trailing-backslash handling for folder paths, Deno version detection and argument passing, playlist handling, download arguments, and the setup menu, Deno offer and download-folder prompts (using scripted answers).
 
 ## Third-party software
 

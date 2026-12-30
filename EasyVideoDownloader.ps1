@@ -201,13 +201,27 @@ function Save-Configuration {
     } | ConvertTo-Json | Set-Content -LiteralPath $script:ConfigPath -Encoding UTF8
 }
 
+function Get-DefaultDownloadDirectory {
+    # Ask Windows for the Downloads folder, because it can be moved to another
+    # drive or into OneDrive.
+    try {
+        $path = (New-Object -ComObject Shell.Application).NameSpace('shell:Downloads').Self.Path
+        if ($path -and [IO.Path]::IsPathRooted($path)) {
+            return $path
+        }
+    } catch {
+        # Fall back to the usual location below.
+    }
+    return (Join-Path $env:USERPROFILE 'Downloads')
+}
+
 function Get-DownloadDirectory {
     param([string]$SavedDirectory)
 
     $defaultDirectory = if ($SavedDirectory) {
         $SavedDirectory
     } else {
-        Join-Path $env:USERPROFILE 'Downloads'
+        Get-DefaultDownloadDirectory
     }
 
     # Keep asking until a usable folder is chosen, so a typo or a declined
@@ -512,6 +526,18 @@ function Get-JavaScriptRuntimeArguments {
     return @('--js-runtimes', "deno:$denoPath")
 }
 
+function Get-UserConfigurationArguments {
+    param([Parameter(Mandatory = $true)]$Configuration)
+
+    # A personal yt-dlp configuration file could change the format or output
+    # folder chosen in this app. It may also be the only place a JavaScript
+    # runtime is set, so it is ignored only when the app supplies its own Deno.
+    if (Get-PropertyValue $Configuration 'DenoPath') {
+        return @('--ignore-config')
+    }
+    return @()
+}
+
 function Install-Tools {
     $defaultDirectory = Join-Path $script:ConfigDirectory 'tools'
     Write-Host ''
@@ -593,17 +619,18 @@ function Initialize-Application {
     param([switch]$ForceSetup)
 
     Write-Title "$script:AppName - Setup"
-    $saved = if ($ForceSetup) { $null } else { Get-SavedConfiguration }
-    if ($saved -and (Test-ToolConfiguration $saved)) {
+    $saved = Get-SavedConfiguration
+    $savedDirectory = if ($saved) { Get-PropertyValue $saved 'DownloadDirectory' } else { $null }
+    if (-not $ForceSetup -and $saved -and (Test-ToolConfiguration $saved)) {
         Write-Status 'Saved yt-dlp and FFmpeg installation found.' 'Success'
         # Settings from older versions have no DenoPath; it is then looked up
         # or offered for installation.
         return (Complete-Configuration -YtDlpPath $saved.YtDlpPath -FfmpegPath $saved.FfmpegPath `
             -DenoPath (Get-PropertyValue $saved 'DenoPath') `
-            -SavedDownloadDirectory (Get-PropertyValue $saved 'DownloadDirectory'))
+            -SavedDownloadDirectory $savedDirectory -KeepDownloadDirectory)
     }
 
-    if ($saved) {
+    if ($saved -and -not $ForceSetup) {
         Write-Status 'The saved tools are missing or cannot run. Please set them up again.' 'Warning'
     }
 
@@ -637,7 +664,7 @@ function Initialize-Application {
     # The download folder is chosen after the tools are ready, outside the
     # retry loop above, so a folder problem never repeats the tool setup.
     return (Complete-Configuration -YtDlpPath $tools.YtDlpPath -FfmpegPath $tools.FfmpegPath `
-        -DenoPath $tools.DenoPath -SavedDownloadDirectory $null)
+        -DenoPath $tools.DenoPath -SavedDownloadDirectory $savedDirectory)
 }
 
 function Complete-Configuration {
@@ -645,23 +672,58 @@ function Complete-Configuration {
         [Parameter(Mandatory = $true)][string]$YtDlpPath,
         [Parameter(Mandatory = $true)][string]$FfmpegPath,
         [string]$DenoPath,
-        [string]$SavedDownloadDirectory
+        [string]$SavedDownloadDirectory,
+        [switch]$KeepDownloadDirectory
     )
 
     $resolvedDeno = Resolve-JavaScriptRuntime -CandidatePath $DenoPath -YtDlpPath $YtDlpPath
-    $downloadDirectory = Get-DownloadDirectory $SavedDownloadDirectory
-    try {
-        Save-Configuration -YtDlpPath $YtDlpPath -FfmpegPath $FfmpegPath -DenoPath $resolvedDeno -DownloadDirectory $downloadDirectory
-    } catch {
-        Write-Status "Settings could not be saved, so setup will run again next time: $($_.Exception.Message)" 'Warning'
+    # A normal start reuses the saved folder without asking, unless it is gone
+    # (for example, on a drive that is not connected).
+    if ($KeepDownloadDirectory -and $SavedDownloadDirectory -and
+        (Test-Path -LiteralPath $SavedDownloadDirectory -PathType Container)) {
+        $downloadDirectory = $SavedDownloadDirectory
+    } else {
+        $downloadDirectory = Get-DownloadDirectory $SavedDownloadDirectory
     }
 
-    return [pscustomobject]@{
+    $configuration = [pscustomobject]@{
         YtDlpPath         = $YtDlpPath
         FfmpegPath        = $FfmpegPath
         DenoPath          = $resolvedDeno
         DownloadDirectory = $downloadDirectory
     }
+    Save-ConfigurationSafely $configuration
+    return $configuration
+}
+
+function Save-ConfigurationSafely {
+    param([Parameter(Mandatory = $true)]$Configuration)
+
+    try {
+        Save-Configuration -YtDlpPath $Configuration.YtDlpPath -FfmpegPath $Configuration.FfmpegPath `
+            -DenoPath $Configuration.DenoPath -DownloadDirectory $Configuration.DownloadDirectory
+    } catch {
+        Write-Status "Settings could not be saved, so these choices will be lost when the app closes: $($_.Exception.Message)" 'Warning'
+    }
+}
+
+function Update-YtDlp {
+    param([Parameter(Mandatory = $true)]$Configuration)
+
+    Write-Title 'Updating yt-dlp'
+    $oldPreference = $ErrorActionPreference
+    try {
+        $ErrorActionPreference = 'Continue'
+        # yt-dlp verifies and replaces its own program file.
+        & $Configuration.YtDlpPath '--ignore-config' '--update'
+        $exitCode = $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $oldPreference
+    }
+    if ($exitCode -ne 0) {
+        throw 'yt-dlp could not update itself. If you installed it with a package manager, update it there. Otherwise, enter S and choose automatic setup.'
+    }
+    Write-Status 'yt-dlp is up to date.' 'Success'
 }
 
 function Test-VideoUrl {
@@ -674,15 +736,16 @@ function Test-VideoUrl {
     return (($parsed.Scheme -eq 'http') -or ($parsed.Scheme -eq 'https'))
 }
 
-function Get-VideoInformation {
+function Invoke-YtDlpInformation {
     param(
         [Parameter(Mandatory = $true)]$Configuration,
-        [Parameter(Mandatory = $true)][string]$Url
+        [Parameter(Mandatory = $true)][string]$Url,
+        [Parameter(Mandatory = $true)][string[]]$PlaylistArguments
     )
 
-    Write-Status 'Checking the video and detecting available formats...' 'Info'
     $ffmpegDirectory = Remove-TrailingSeparator (Split-Path -Parent $Configuration.FfmpegPath)
-    $arguments = @(
+    $arguments = @(Get-UserConfigurationArguments $Configuration)
+    $arguments += @(
         '--dump-single-json',
         '--skip-download',
         '--no-warnings',
@@ -690,6 +753,7 @@ function Get-VideoInformation {
         '--encoding', 'utf-8',
         '--ffmpeg-location', $ffmpegDirectory
     )
+    $arguments += $PlaylistArguments
     $arguments += @(Get-JavaScriptRuntimeArguments $Configuration)
     $arguments += @('--', $Url)
 
@@ -704,7 +768,7 @@ function Get-VideoInformation {
         $ErrorActionPreference = $oldPreference
     }
     if ($exitCode -ne 0) {
-        throw 'yt-dlp could not read this URL. Check the address, your connection, and whether the site is supported.'
+        throw 'yt-dlp could not read this URL. Check the address, your connection, and whether the site is supported. If it worked before, enter U at the video URL prompt to update yt-dlp.'
     }
 
     $json = ($jsonLines -join [Environment]::NewLine)
@@ -712,6 +776,53 @@ function Get-VideoInformation {
         throw 'No video information was returned.'
     }
     return ($json | ConvertFrom-Json)
+}
+
+function Get-VideoInformation {
+    param(
+        [Parameter(Mandatory = $true)]$Configuration,
+        [Parameter(Mandatory = $true)][string]$Url
+    )
+
+    Write-Status 'Checking the video and detecting available formats...' 'Info'
+
+    # --no-playlist only matters for links that name both a video and a
+    # playlist. For a pure playlist or channel link, --flat-playlist lists the
+    # entries without reading each one, and two are enough to recognise it.
+    $information = Invoke-YtDlpInformation -Configuration $Configuration -Url $Url `
+        -PlaylistArguments @('--flat-playlist', '--playlist-items', '1:2')
+
+    # "multi_video" is one video published in several parts, not a playlist.
+    if ((Get-PropertyValue $information '_type') -ne 'playlist') {
+        return $information
+    }
+
+    $entries = @(Get-PropertyValue $information 'entries' | Where-Object { $null -ne $_ })
+    if ($entries.Count -eq 0) {
+        throw 'No videos were found at this address.'
+    }
+    if ($entries.Count -gt 1) {
+        Write-Status 'This link contains more than one video. The app downloads one video at a time.' 'Warning'
+        $answer = (Read-Host 'Continue with only the first video? [y/N]').Trim()
+        if ($answer -notmatch '^(?i)y(es)?$') {
+            Write-Host 'Paste the address of a single video instead.' -ForegroundColor DarkGray
+            return $null
+        }
+    }
+
+    # Some sites wrap a single video in a playlist, and a channel can contain
+    # nested playlists, so keep opening the first entry until it is a video.
+    Write-Status 'Reading the first video...' 'Info'
+    $information = Invoke-YtDlpInformation -Configuration $Configuration -Url $Url `
+        -PlaylistArguments @('--playlist-items', '1')
+    while (@('playlist', 'multi_video') -contains (Get-PropertyValue $information '_type')) {
+        $entries = @(Get-PropertyValue $information 'entries' | Where-Object { $null -ne $_ })
+        if ($entries.Count -eq 0) {
+            throw 'The first video at this address could not be read.'
+        }
+        $information = $entries[0]
+    }
+    return $information
 }
 
 function Format-ByteSize {
@@ -953,32 +1064,49 @@ function Get-FormatDescription {
     return $description
 }
 
-function Start-VideoDownload {
+function Get-DownloadArguments {
     param(
         [Parameter(Mandatory = $true)]$Configuration,
         [Parameter(Mandatory = $true)][string]$Url,
-        [Parameter(Mandatory = $true)]$FormatChoice
+        [Parameter(Mandatory = $true)]$FormatChoice,
+        [switch]$AllParts
     )
 
     $ffmpegDirectory = Remove-TrailingSeparator (Split-Path -Parent $Configuration.FfmpegPath)
     # Settings saved by older versions may still end with a backslash.
     $downloadDirectory = Remove-TrailingSeparator $Configuration.DownloadDirectory
     $outputTemplate = '%(title).180B [%(id)s].%(ext)s'
-    $arguments = @(
+    $arguments = @(Get-UserConfigurationArguments $Configuration)
+    $arguments += @(
         '--no-playlist',
-        '--newline',
         '--windows-filenames',
         '--ffmpeg-location', $ffmpegDirectory,
         '--paths', $downloadDirectory,
         '--output', $outputTemplate,
         '--format', $FormatChoice.Selector
     )
+    if (-not $AllParts) {
+        # Guarantees that a playlist link never downloads more than one video.
+        $arguments += @('--playlist-items', '1')
+    }
     $arguments += @(Get-JavaScriptRuntimeArguments $Configuration)
     $arguments += @('--', $Url)
+    return $arguments
+}
+
+function Start-VideoDownload {
+    param(
+        [Parameter(Mandatory = $true)]$Configuration,
+        [Parameter(Mandatory = $true)][string]$Url,
+        [Parameter(Mandatory = $true)]$FormatChoice,
+        [switch]$AllParts
+    )
+
+    $arguments = @(Get-DownloadArguments -Configuration $Configuration -Url $Url -FormatChoice $FormatChoice -AllParts:$AllParts)
 
     Write-Title 'Downloading'
     Write-Host "Format: $(Get-FormatDescription $FormatChoice)"
-    Write-Host "Saving to: $downloadDirectory"
+    Write-Host "Saving to: $($Configuration.DownloadDirectory)"
     Write-Host ''
     $oldPreference = $ErrorActionPreference
     try {
@@ -1067,6 +1195,14 @@ function Invoke-SelfTest {
             $null = $statuses.Add([pscustomobject]@{ Text = $Text; Kind = $Kind })
         }
 
+        # Keep the tests independent of this computer's saved settings.
+        $testState = @{ Saved = $null; Written = $null; Information = $null; Calls = 0 }
+        function Get-SavedConfiguration { return $testState.Saved }
+        function Save-Configuration {
+            param($YtDlpPath, $FfmpegPath, $DownloadDirectory, $DenoPath)
+            $testState.Written = $DownloadDirectory
+        }
+
         # An invalid setup choice warns once and asks again, with no error.
         foreach ($answer in @('x', 'q')) { $answers.Enqueue($answer) }
         $result = Initialize-Application -ForceSetup
@@ -1098,7 +1234,70 @@ function Invoke-SelfTest {
             if (-not (Test-JavaScriptRuntime $runtime)) { throw 'Self-test failed: an unusable Deno was returned.' }
             $answers.Clear()
         }
+
+        # Running setup again offers the saved download folder, while a normal
+        # start uses it without asking. A missing folder is asked for again.
+        function Get-ExistingTools { return [pscustomobject]@{ YtDlpPath = 'y'; FfmpegPath = 'f'; DenoPath = 'd' } }
+        function Test-ToolConfiguration { return $true }
+        function Resolve-JavaScriptRuntime { return 'd' }
+        $testState.Saved = [pscustomobject]@{ YtDlpPath = 'y'; FfmpegPath = 'f'; DenoPath = 'd'; DownloadDirectory = $tempRoot }
+        foreach ($answer in @('1', '')) { $answers.Enqueue($answer) }
+        $result = Initialize-Application -ForceSetup
+        if (($result.DownloadDirectory -ne $tempRoot) -or ($testState.Written -ne $tempRoot)) { throw 'Self-test failed: setup forgot the saved download folder.' }
+        if ($answers.Count -ne 0) { throw 'Self-test failed: setup did not ask for the download folder.' }
+        $result = Initialize-Application
+        if ($result.DownloadDirectory -ne $tempRoot) { throw 'Self-test failed: the saved download folder was not reused.' }
+        $testState.Saved.DownloadDirectory = $missingFolder
+        $answers.Enqueue($tempRoot)
+        $result = Initialize-Application
+        if (($result.DownloadDirectory -ne $tempRoot) -or ($answers.Count -ne 0)) { throw 'Self-test failed: a missing download folder was not asked for again.' }
+
+        # Playlists are recognised, and only their first video is ever read.
+        function Invoke-YtDlpInformation {
+            param($Configuration, $Url, $PlaylistArguments)
+            $testState.Calls++
+            if ($PlaylistArguments -contains '--flat-playlist') { return $testState.Information }
+            return [pscustomobject]@{ _type = 'playlist'; entries = @([pscustomobject]@{ _type = 'playlist'; entries = @([pscustomobject]@{ title = 'first' }) }) }
+        }
+        $request = @{ Configuration = $result; Url = 'https://example.com/list' }
+
+        $testState.Information = [pscustomobject]@{ _type = 'video'; title = 'single' }
+        if (((Get-VideoInformation @request).title -ne 'single') -or ($testState.Calls -ne 1)) { throw 'Self-test failed: a single video was not returned directly.' }
+
+        $testState.Information = [pscustomobject]@{ _type = 'multi_video'; title = 'parts'; entries = @(1, 2) }
+        if ((Get-VideoInformation @request).title -ne 'parts') { throw 'Self-test failed: a video in several parts was treated as a playlist.' }
+
+        $testState.Information = [pscustomobject]@{ _type = 'playlist'; entries = @(1, 2) }
+        $answers.Enqueue('')
+        if ($null -ne (Get-VideoInformation @request)) { throw 'Self-test failed: a declined playlist was not cancelled.' }
+        $answers.Enqueue('y')
+        if ((Get-VideoInformation @request).title -ne 'first') { throw 'Self-test failed: the first playlist video was not returned.' }
+
+        $testState.Information = [pscustomobject]@{ _type = 'playlist'; entries = @(1) }
+        if ((Get-VideoInformation @request).title -ne 'first') { throw 'Self-test failed: a wrapped single video was not opened.' }
+
+        $testState.Information = [pscustomobject]@{ _type = 'playlist'; entries = @() }
+        $message = ''
+        try { $null = Get-VideoInformation @request } catch { $message = $_.Exception.Message }
+        if ($message -ne 'No videos were found at this address.') { throw 'Self-test failed: an empty playlist was not reported.' }
+        if ($answers.Count -ne 0) { throw 'Self-test failed: a playlist question was not asked.' }
     }
+
+    # Download arguments: playlists are limited, and user configuration is
+    # ignored only when the app has its own JavaScript runtime.
+    $downloadRequest = @{
+        Configuration = [pscustomobject]@{ FfmpegPath = (Join-Path $tempRoot 'ffmpeg.exe'); DenoPath = ''; DownloadDirectory = $tempRoot }
+        Url           = 'https://example.com/v'
+        FormatChoice  = $choices[0]
+    }
+    $downloadArguments = @(Get-DownloadArguments @downloadRequest)
+    if ($downloadArguments -contains '--ignore-config') { throw 'Self-test failed: user yt-dlp configuration was ignored without a JavaScript runtime.' }
+    if (($downloadArguments -join ' ') -notlike '*--playlist-items 1 -- https://example.com/v') { throw 'Self-test failed: the download was not limited to one video.' }
+    if (@(Get-DownloadArguments @downloadRequest -AllParts) -contains '--playlist-items') { throw 'Self-test failed: a video in several parts was limited to one part.' }
+    $downloadRequest.Configuration.DenoPath = 'C:\Tools\deno.exe'
+    if (@(Get-DownloadArguments @downloadRequest) -notcontains '--ignore-config') { throw 'Self-test failed: user yt-dlp configuration was not ignored.' }
+
+    if (-not [IO.Path]::IsPathRooted((Get-DefaultDownloadDirectory))) { throw 'Self-test failed: the Downloads folder was not found.' }
 
     Write-Status 'All self-tests passed.' 'Success'
 }
@@ -1114,13 +1313,28 @@ function Start-Application {
 
     while ($true) {
         Write-Title 'New Download'
-        Write-Host 'Paste a video URL, or enter S for setup and Q to quit.'
+        Write-Host "Saving to: $($configuration.DownloadDirectory)" -ForegroundColor DarkGray
+        Write-Host 'Paste a video URL, or enter:'
+        Write-Host '  F = change download folder   U = update yt-dlp   S = setup   Q = quit'
         $url = (Read-Host 'Video URL').Trim()
 
         if ($url -match '^(?i)q$') { return }
         if ($url -match '^(?i)s$') {
             $updatedConfiguration = Initialize-Application -ForceSetup
             if ($updatedConfiguration) { $configuration = $updatedConfiguration }
+            continue
+        }
+        if ($url -match '^(?i)f$') {
+            $configuration.DownloadDirectory = Get-DownloadDirectory $configuration.DownloadDirectory
+            Save-ConfigurationSafely $configuration
+            continue
+        }
+        if ($url -match '^(?i)u$') {
+            try {
+                Update-YtDlp $configuration
+            } catch {
+                Write-Status $_.Exception.Message 'Error'
+            }
             continue
         }
         if (-not (Test-VideoUrl $url)) {
@@ -1130,6 +1344,7 @@ function Start-Application {
 
         try {
             $videoInformation = Get-VideoInformation -Configuration $configuration -Url $url
+            if (-not $videoInformation) { continue }
             Write-Host ''
             $videoTitle = Get-PropertyValue $videoInformation 'title'
             $videoUploader = Get-PropertyValue $videoInformation 'uploader'
@@ -1143,7 +1358,8 @@ function Start-Application {
             $selected = Select-FormatChoice $choices
             if (-not $selected) { continue }
 
-            Start-VideoDownload -Configuration $configuration -Url $url -FormatChoice $selected
+            $allParts = (Get-PropertyValue $videoInformation '_type') -eq 'multi_video'
+            Start-VideoDownload -Configuration $configuration -Url $url -FormatChoice $selected -AllParts:$allParts
         } catch {
             Write-Status $_.Exception.Message 'Error'
         }
