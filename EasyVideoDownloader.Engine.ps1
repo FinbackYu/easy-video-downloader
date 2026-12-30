@@ -160,7 +160,7 @@ function Exit-ToolReplacement {
 function Get-Preferences {
     $preferences = [pscustomobject]@{ AutoUpdate = $true; LastUpdateCheck = ''; Language = ''
         ProxyMode = 'system'; ProxyType = 'http'; ProxyAddress = ''; ProxyPort = ''
-        SignIn = 'off'; CookieFile = ''; AddDetails = $true; SubtitleLanguage = ''; SubtitleMode = 'embed' }
+        SignIn = 'off'; CookieFile = ''; AddDetails = $true; SubtitleLanguage = ''; SubtitleMode = 'embed'; Danmaku = $false }
     try {
         if (Test-Path -LiteralPath $script:PreferencesPath -PathType Leaf) {
             $saved = Get-Content -LiteralPath $script:PreferencesPath -Raw | ConvertFrom-Json
@@ -176,11 +176,12 @@ function Get-Preferences {
             if (@('http', 'socks5') -contains $type) { $preferences.ProxyType = $type }
             foreach ($name in @('ProxyAddress', 'ProxyPort', 'CookieFile', 'SubtitleLanguage')) { $preferences.$name = [string](Get-PropertyValue $saved $name) }
             $signIn = Get-PropertyValue $saved 'SignIn'
-            if (@('off', 'firefox', 'file') -contains $signIn) { $preferences.SignIn = $signIn }
+            if (@('off', 'app', 'firefox', 'file') -contains $signIn) { $preferences.SignIn = $signIn }
             $subtitleMode = Get-PropertyValue $saved 'SubtitleMode'
             if (@('embed', 'file') -contains $subtitleMode) { $preferences.SubtitleMode = $subtitleMode }
             $addDetails = Get-PropertyValue $saved 'AddDetails'
             if ($null -ne $addDetails) { $preferences.AddDetails = [bool]$addDetails }
+            $preferences.Danmaku = [bool](Get-PropertyValue $saved 'Danmaku')
         }
     } catch {
         # Unreadable preferences fall back to the defaults.
@@ -316,6 +317,179 @@ function Test-ProxyConnection {
 
 # ------------------------------------------------------------------- Sign-in
 
+# Only the cookies of the site itself are kept. YouTube is not listed because
+# Google refuses sign-ins in a browser that another program is connected to.
+# For YouTube, yt-dlp can use Firefox or a cookies file instead.
+$script:AccountSites = @(
+    [pscustomobject]@{
+        Code = 'bilibili'; Name = 'Bilibili'; Domain = 'bilibili.com'; Marker = 'SESSDATA'
+        Url = 'https://passport.bilibili.com/login'
+    }
+)
+$script:SignInBrowserOptions = @('--no-first-run', '--no-default-browser-check', '--disable-sync', '--disable-background-mode', '--new-window')
+
+function Get-AccountPath {
+    param([string]$Code)
+    return (Join-Path $script:ConfigDirectory "account-$Code.dat")
+}
+
+function Test-Account {
+    param([string]$Code)
+    return (Test-Path -LiteralPath (Get-AccountPath $Code) -PathType Leaf)
+}
+
+function Get-AccountCookies {
+    param([string]$Code)
+
+    # Windows encrypts the file for this user account on this computer.
+    Add-Type -AssemblyName System.Security
+    try {
+        $bytes = [Security.Cryptography.ProtectedData]::Unprotect([IO.File]::ReadAllBytes((Get-AccountPath $Code)), $null, 'CurrentUser')
+        return [Text.Encoding]::UTF8.GetString($bytes)
+    } catch {
+        return ''
+    }
+}
+
+function Save-AccountCookies {
+    param([string]$Code, [string]$Cookies)
+
+    Add-Type -AssemblyName System.Security
+    $null = [IO.Directory]::CreateDirectory($script:ConfigDirectory)
+    $bytes = [Security.Cryptography.ProtectedData]::Protect([Text.Encoding]::UTF8.GetBytes($Cookies), $null, 'CurrentUser')
+    [IO.File]::WriteAllBytes((Get-AccountPath $Code), $bytes)
+}
+
+function Remove-Account {
+    param([string]$Code)
+
+    if (Test-Account $Code) { Remove-Item -LiteralPath (Get-AccountPath $Code) -Force }
+}
+
+function Select-SiteCookies {
+    param([string]$Cookies, $Site)
+
+    # Picks one site's lines from a cookies.txt text. Returns nothing unless
+    # they include the cookie that means "signed in".
+    $pattern = '^(#HttpOnly_)?\.?([^\t]+\.)?' + [regex]::Escape($Site.Domain) + '\t'
+    $lines = @($Cookies -split "`r?`n" | Where-Object { $_ -match $pattern })
+    if (-not @($lines | Where-Object { ($_ -split "`t").Count -ge 7 -and (($_ -split "`t")[5] -eq $Site.Marker) -and ($_ -split "`t")[6] }).Count) { return '' }
+    return ($lines -join "`n")
+}
+
+function ConvertTo-CookieText {
+    param($Cookies)
+
+    # From the browser's description to the cookies.txt format.
+    return (@(foreach ($cookie in @($Cookies)) {
+        $expires = if ($cookie.expires -gt 0) { [string][long][math]::Floor($cookie.expires) } else { '0' }
+        @($cookie.domain, $(if ($cookie.domain.StartsWith('.')) { 'TRUE' } else { 'FALSE' }), $cookie.path,
+            $(if ($cookie.secure) { 'TRUE' } else { 'FALSE' }), $expires, $cookie.name, $cookie.value) -join "`t"
+    }) -join "`n")
+}
+
+function Get-SignInBrowser {
+    foreach ($name in @('msedge.exe', 'chrome.exe')) {
+        foreach ($hive in @('HKLM:', 'HKCU:')) {
+            $key = Get-Item -LiteralPath "$hive\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\$name" -ErrorAction SilentlyContinue
+            $path = if ($key) { [string]$key.GetValue('') } else { '' }
+            if ($path -and (Test-Path -LiteralPath $path -PathType Leaf)) { return $path }
+        }
+    }
+    throw 'Microsoft Edge or Google Chrome is needed to sign in.'
+}
+
+function Invoke-BrowserCommand {
+    param([string]$Address, [string]$Method)
+
+    # One question to the sign-in browser, which listens on this computer only.
+    $socket = New-Object Net.WebSockets.ClientWebSocket
+    $limit = New-Object Threading.CancellationTokenSource 10000
+    try {
+        $socket.ConnectAsync([uri]$Address, $limit.Token).Wait()
+        $request = [Text.Encoding]::UTF8.GetBytes("{`"id`":1,`"method`":`"$Method`"}")
+        $socket.SendAsync((New-Object ArraySegment[byte] (, $request)), 'Text', $true, $limit.Token).Wait()
+        $answer = New-Object IO.MemoryStream
+        $buffer = New-Object byte[] 65536
+        do {
+            $part = $socket.ReceiveAsync((New-Object ArraySegment[byte] (, $buffer)), $limit.Token).Result
+            $answer.Write($buffer, 0, $part.Count)
+        } until ($part.EndOfMessage)
+        return ([Text.Encoding]::UTF8.GetString($answer.ToArray()) | ConvertFrom-Json)
+    } finally {
+        $socket.Dispose()
+        $limit.Dispose()
+    }
+}
+
+function Get-BrowserProxyOption {
+    param([string]$ProxyArgument)
+
+    if (-not $ProxyArgument) { return @() }
+    $address = $ProxyArgument -replace '^--proxy=', '' -replace '^socks5h:', 'socks5:'
+    if (-not $address) { return @('--no-proxy-server') }
+    return @("--proxy-server=$address")
+}
+
+function Invoke-AccountSignIn {
+    param([string]$Code, [string]$ProxyArgument, $Shared, $State)
+
+    # The user signs in to the real site in a real browser window. It has its
+    # own temporary profile, so their usual browser is not touched.
+    $site = @($script:AccountSites | Where-Object { $_.Code -eq $Code })[0]
+    $State.Status = 'Opening the browser...'
+    $browser = Get-SignInBrowser
+    $folder = New-AppTempDirectory
+    $null = $Shared.PrivateFolders.Add($folder)
+    $process = $null
+    try {
+        $options = @('--remote-debugging-port=0', "--user-data-dir=$folder") + $script:SignInBrowserOptions + @(Get-BrowserProxyOption $ProxyArgument) + @($site.Url)
+        $process = Start-Process -FilePath $browser -PassThru -ArgumentList (@($options | ForEach-Object { ConvertTo-ProcessArgument $_ }) -join ' ')
+        $State.ProcessId = $process.Id
+
+        $portFile = Join-Path $folder 'DevToolsActivePort'
+        $end = [datetime]::UtcNow.AddSeconds(30)
+        while (-not (Test-Path -LiteralPath $portFile)) {
+            if ($process.HasExited -or ([datetime]::UtcNow -gt $end)) { throw 'The browser could not be used for signing in.' }
+            Start-Sleep -Milliseconds 200
+        }
+        Start-Sleep -Milliseconds 300
+        $lines = @(Get-Content -LiteralPath $portFile)
+        $address = "ws://127.0.0.1:$($lines[0])$($lines[1])"
+        $State.Status = 'Sign in using the browser window that opened. It looks plain because it does not use your bookmarks or saved logins, and it closes by itself when you are done.'
+
+        $end = [datetime]::UtcNow.AddMinutes(15)
+        $signedIn = $false
+        while ($true) {
+            Start-Sleep -Milliseconds 1000
+            if ($process.HasExited) { throw 'The browser window was closed before you were signed in.' }
+            if ([datetime]::UtcNow -gt $end) { throw 'Signing in took too long. Please try again.' }
+            try {
+                $answer = Invoke-BrowserCommand $address 'Storage.getCookies'
+            } catch {
+                if ($process.HasExited -or $process.WaitForExit(2000)) { throw 'The browser window was closed before you were signed in.' }
+                throw 'The browser could not be used for signing in.'
+            }
+            $cookies = Select-SiteCookies (ConvertTo-CookieText $answer.result.cookies) $site
+            if (-not $cookies) { continue }
+            # One more round lets the site finish setting its cookies.
+            if ($signedIn) { break }
+            $signedIn = $true
+            Start-Sleep -Milliseconds 2000
+        }
+        Save-AccountCookies $Code $cookies
+        try { $null = Invoke-BrowserCommand $address 'Browser.close' } catch { }
+        return $Code
+    } finally {
+        if ($process -and -not $process.WaitForExit(5000)) { Stop-ProcessTree $process.Id }
+        $State.ProcessId = 0
+        # The browser needs a moment to let go of its files.
+        for ($try = 0; $try -lt 20; $try++) {
+            try { Remove-AppTempDirectory $folder; $Shared.PrivateFolders.Remove($folder); break } catch { Start-Sleep -Milliseconds 300 }
+        }
+    }
+}
+
 function Test-FirefoxProfile {
     return [bool](Get-ChildItem -Path (Join-Path $env:APPDATA 'Mozilla\Firefox\Profiles\*\cookies.sqlite') -ErrorAction SilentlyContinue | Select-Object -First 1)
 }
@@ -329,6 +503,19 @@ function Enter-SignIn {
     $temp = ''
     if ($signIn -eq 'firefox') {
         $arguments = @('--cookies-from-browser', 'firefox')
+    } elseif ($signIn -eq 'app') {
+        $accounts = @{}
+        foreach ($site in $script:AccountSites) {
+            $saved = if (Test-Account $site.Code) { Get-AccountCookies $site.Code } else { '' }
+            if ($saved) { $accounts[$site.Code] = $saved }
+        }
+        if ($accounts.Count -eq 0) { throw 'Sign in to Bilibili first.' }
+        $temp = New-AppTempDirectory
+        $null = $Shared.PrivateFolders.Add($temp)
+        $Shared.Accounts[$temp] = $accounts
+        $copy = Join-Path $temp 'cookies.txt'
+        [IO.File]::WriteAllText($copy, "# Netscape HTTP Cookie File`n" + (@($accounts.Values) -join "`n") + "`n")
+        $arguments = @('--cookies', $copy)
     } elseif ($signIn -eq 'file') {
         if (-not (Test-Path -LiteralPath $Configuration.CookieFile -PathType Leaf)) { throw 'Choose a cookies.txt file first.' }
         # yt-dlp rewrites the file it is given, so it gets a short-lived copy.
@@ -346,6 +533,27 @@ function Exit-SignIn {
     param([string]$Folder, $Shared)
 
     if (-not $Folder) { return }
+    if ($Shared.Accounts.ContainsKey($Folder)) {
+        # Sites renew their cookies now and then. The new ones are kept, unless
+        # the user signed out or in again in the meantime.
+        $before = $Shared.Accounts[$Folder]
+        $Shared.Accounts.Remove($Folder)
+        [Threading.Monitor]::Enter($Shared.SyncRoot)
+        try {
+            $current = [IO.File]::ReadAllText((Join-Path $Folder 'cookies.txt'))
+            foreach ($site in $script:AccountSites) {
+                if (-not $before.ContainsKey($site.Code) -or -not (Test-Account $site.Code)) { continue }
+                $renewed = Select-SiteCookies $current $site
+                if ($renewed -and ($renewed -ne $before[$site.Code]) -and ((Get-AccountCookies $site.Code) -eq $before[$site.Code])) {
+                    Save-AccountCookies $site.Code $renewed
+                }
+            }
+        } catch {
+            # The earlier sign-in simply stays in use.
+        } finally {
+            [Threading.Monitor]::Exit($Shared.SyncRoot)
+        }
+    }
     Remove-AppTempDirectoryQuietly $Folder
     if (-not (Test-Path -LiteralPath $Folder)) { $Shared.PrivateFolders.Remove($Folder) }
 }
@@ -353,6 +561,9 @@ function Exit-SignIn {
 # --------------------------------------------------------------------- Links
 
 $script:PlaylistLimit = 500
+# Some sites, such as Bilibili, only list their subtitles when asked. Nothing is
+# written while a video is only being looked up.
+$script:SubtitleListArguments = @('--write-subs', '--write-auto-subs')
 
 function Get-LinksFromText {
     param([string]$Text)
@@ -407,7 +618,7 @@ function Get-LinkInformation {
 
     Write-Status 'Checking the video and detecting available formats...' 'Info'
     $information = Invoke-YtDlpInformation -Configuration $Configuration -Url $Url `
-        -PlaylistArguments @('--flat-playlist', '--playlist-items', "1:$script:PlaylistLimit")
+        -PlaylistArguments (@('--flat-playlist', '--playlist-items', "1:$script:PlaylistLimit") + $script:SubtitleListArguments)
     if ((Get-PropertyValue $information '_type') -ne 'playlist') {
         return [pscustomobject]@{ Kind = 'video'; Information = $information; Url = $Url; Index = 1 }
     }
@@ -425,7 +636,7 @@ function Get-LinkInformation {
 
     # Some sites wrap a single video in a playlist.
     Write-Status 'Reading the first video...' 'Info'
-    $information = Invoke-YtDlpInformation -Configuration $Configuration -Url $items[0].Url -PlaylistArguments @('--playlist-items', [string]$items[0].Index)
+    $information = Invoke-YtDlpInformation -Configuration $Configuration -Url $items[0].Url -PlaylistArguments (@('--playlist-items', [string]$items[0].Index) + $script:SubtitleListArguments)
     while (@('playlist', 'multi_video') -contains (Get-PropertyValue $information '_type')) {
         $entries = @(Get-PropertyValue $information 'entries' | Where-Object { $null -ne $_ })
         if ($entries.Count -eq 0) { throw 'The first video at this address could not be read.' }
@@ -606,7 +817,7 @@ function Get-SubtitleChoices {
     $seen = @{}
     $names = { param($property) $value = Get-PropertyValue $Information $property; if ($value) { @($value.PSObject.Properties | ForEach-Object { $_.Name }) } }
     foreach ($code in @(& $names 'subtitles')) {
-        if (-not $code -or ($code -eq 'live_chat')) { continue }
+        if (-not $code -or (@('live_chat', 'danmaku') -contains $code)) { continue }
         $seen[$code] = $true
         [pscustomobject]@{ Code = $code; Name = (Get-LanguageName $code); Automatic = $false }
     }
@@ -652,7 +863,7 @@ function Get-DownloadSection {
     $name = { param($seconds) (Format-Duration $seconds) -replace ':', '.' }
     $startName = if ($start -gt 0) { & $name $start } else { '0.00' }
     $endName = if ($To.Trim()) { & $name $end } else { 'end' }
-    return [pscustomobject]@{ Range = "*$start-$endText"; Suffix = " ($startName-$endName)" }
+    return [pscustomobject]@{ Range = "*$start-$endText"; Suffix = " ($startName-$endName)"; Start = $start; End = $end }
 }
 
 function Get-OptionArguments {
@@ -713,7 +924,7 @@ function Get-FriendlyError {
     if ($lines.Count -eq 0) { return '' }
     $message = $lines[-1] -replace '^\s*ERROR:\s*', '' -replace '^\[[^\]]+\]\s*([^\s:]+:\s*)?', ''
     $message = ($message -replace ';?\s*please report this issue on.*$', '' -replace '\s*\(caused by .*$', '').Trim()
-    if ($message -match '(?i)sign in|log ?in|cookies|age-restricted|private video') {
+    if ($message -match '(?i)sign in|log ?in|cookies|age-restricted|private video|members|join this channel|premium') {
         # yt-dlp's own advice is about command-line options.
         $message = ($message -replace '\s*(Use|See) (--cookies|https?://).*$', '').Trim()
         $message += "`n" + 'This video needs an account. You can use yours under "Account sign-in" below.'
@@ -726,6 +937,122 @@ function ConvertTo-WindowMessage {
 
     # The terminal app's advice mentions a key that the window does not have.
     return ($Text -replace 'enter U at the video URL prompt to update yt-dlp', 'select "Check now" below to update the tools')
+}
+
+# ------------------------------------------------------------------- Danmaku
+
+function Test-DanmakuSite {
+    param([string]$Url)
+    return ($Url -match '^https?://([^/]+\.)?(bilibili\.com|b23\.tv)/')
+}
+
+function ConvertFrom-Danmaku {
+    param([string]$Xml, [int]$Width, [int]$Height, [double]$Start = 0, [double]$End = [double]::MaxValue)
+
+    # Players cannot show Bilibili's comment file, so the comments become
+    # subtitles that move. The picture is always treated as 1080 lines high.
+    $lines = 1080
+    $columns = if (($Width -gt 0) -and ($Height -gt 0)) { [int][math]::Round($lines * $Width / $Height) } else { 1920 }
+    $rowHeight = 54
+    $rows = [int][math]::Floor($lines * 0.75 / $rowHeight)
+    $scrollTime = 12.0
+    $fixedTime = 4.0
+    $culture = [Globalization.CultureInfo]::InvariantCulture
+
+    $comments = @(foreach ($match in [regex]::Matches($Xml, '<d p="([^"]+)"[^>]*>([^<]*)</d>')) {
+        $fields = $match.Groups[1].Value.Split(',')
+        if ($fields.Count -lt 4) { continue }
+        $time = 0.0; $mode = 0; $size = 0; $color = 0
+        if (-not [double]::TryParse($fields[0], 'Float', $culture, [ref]$time) -or -not [int]::TryParse($fields[1], [ref]$mode)) { continue }
+        $null = [int]::TryParse($fields[2], [ref]$size)
+        $null = [int]::TryParse($fields[3], [ref]$color)
+        # 1-3 scroll, 4 and 5 stay at the bottom and top, 6 scrolls backwards.
+        # The others are small programs that subtitles cannot imitate.
+        if (($mode -lt 1) -or ($mode -gt 6) -or ($time -lt $Start) -or ($time -ge $End)) { continue }
+        $text = ([Net.WebUtility]::HtmlDecode($match.Groups[2].Value) -replace '\s+', ' ' -replace '\\', '/' -replace '\{', '(' -replace '\}', ')').Trim()
+        if (-not $text) { continue }
+        [pscustomobject]@{ Time = $time - $Start; Order = $match.Index; Mode = $mode; Size = [math]::Min(80, [math]::Max(30, 2 * $size)); Color = $color -band 0xFFFFFF; Text = $text }
+    })
+    if ($comments.Count -eq 0) { return '' }
+
+    $stamp = {
+        param([double]$seconds)
+        $hundredths = [long][math]::Round($seconds * 100)
+        '{0}:{1:00}:{2:00}.{3:00}' -f [math]::Floor($hundredths / 360000), ([math]::Floor($hundredths / 6000) % 60), ([math]::Floor($hundredths / 100) % 60), ($hundredths % 100)
+    }
+    $output = New-Object Text.StringBuilder
+    $null = $output.Append("[Script Info]`nScriptType: v4.00+`nPlayResX: $columns`nPlayResY: $lines`nWrapStyle: 2`nScaledBorderAndShadow: yes`n`n")
+    $null = $output.Append("[V4+ Styles]`nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding`n")
+    $null = $output.Append("Style: Danmaku,Microsoft YaHei,50,&H33FFFFFF,&H33FFFFFF,&H66000000,&H66000000,0,0,0,0,100,100,0,0,1,2,0,7,0,0,0,1`n`n[Events]`nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text`n")
+
+    # For every row: when the last comment has fully appeared, and when it is gone.
+    $appeared = @{}
+    $gone = @{}
+    foreach ($group in @('scroll', 'back', 'top', 'bottom')) {
+        $appeared[$group] = New-Object double[] $rows
+        $gone[$group] = New-Object double[] $rows
+    }
+    foreach ($comment in ($comments | Sort-Object Time, Order)) {
+        $time = $comment.Time
+        $group = switch ($comment.Mode) { 4 { 'bottom' } 5 { 'top' } 6 { 'back' } default { 'scroll' } }
+        $moving = ($group -eq 'scroll') -or ($group -eq 'back')
+        $wide = [regex]::Matches($comment.Text, '[^\x00-\xFF]').Count
+        $length = [int]($comment.Size * ($wide + 0.55 * ($comment.Text.Length - $wide)))
+        $duration = if ($moving) { $scrollTime } else { $fixedTime }
+        # A longer comment moves faster. It must not catch up with the one before.
+        $reaches = $time + $duration * $columns / ($columns + $length)
+        $row = -1
+        for ($i = 0; $i -lt $rows; $i++) {
+            if ($moving) { $free = ($time -ge $appeared[$group][$i]) -and ($reaches -ge $gone[$group][$i]) } else { $free = $time -ge $gone[$group][$i] }
+            if ($free) { $row = $i; break }
+        }
+        # Where the screen is full, further comments are left out.
+        if ($row -lt 0) { continue }
+        $appeared[$group][$row] = $time + $duration * $length / ($columns + $length) + 0.2
+        $gone[$group][$row] = $time + $duration
+
+        $y = $row * $rowHeight
+        $place = switch ($group) {
+            'scroll' { "\move($columns,$y,-$length,$y)" }
+            'back' { "\move(-$length,$y,$columns,$y)" }
+            'top' { "\an8\pos($([int]($columns / 2)),$y)" }
+            'bottom' { "\an2\pos($([int]($columns / 2)),$($lines - $y))" }
+        }
+        if ($comment.Size -ne 50) { $place += "\fs$($comment.Size)" }
+        if ($comment.Color -ne 0xFFFFFF) {
+            $place += '\c&H{0:X2}{1:X2}{2:X2}&' -f ($comment.Color -band 0xFF), (($comment.Color -shr 8) -band 0xFF), (($comment.Color -shr 16) -band 0xFF)
+        }
+        $null = $output.Append("Dialogue: 0,$(& $stamp $time),$(& $stamp ($time + $duration)),Danmaku,,0,0,0,,{$place}$($comment.Text)`n")
+    }
+    return $output.ToString()
+}
+
+function Save-Danmaku {
+    param($Configuration, $Item, [string]$VideoPath, [int]$Width, [int]$Height)
+
+    # Fetched separately, so that a problem never costs the video.
+    $folder = New-AppTempDirectory
+    try {
+        $arguments = @(Get-UserConfigurationArguments $Configuration)
+        $arguments += @('--no-playlist', '--playlist-items', [string]$Item.Index, '--skip-download', '--write-subs', '--sub-langs', 'danmaku', '--output', (Join-Path $folder 'comments.%(ext)s'))
+        $arguments += @(Get-ProxyArguments $Configuration)
+        $arguments += @(Get-SignInArguments $Configuration)
+        $arguments += @('--', $Item.Url)
+        $null = Get-ProgramOutput $Configuration.YtDlpPath $arguments
+        $file = @(Get-ChildItem -LiteralPath $folder -Filter '*.xml' -File | Select-Object -First 1)
+        if ($file.Count -eq 0) { return $false }
+
+        $section = $Item.Options.Section
+        $range = if ($section) { @{ Start = $section.Start; End = $section.End } } else { @{} }
+        $subtitles = ConvertFrom-Danmaku -Xml ([IO.File]::ReadAllText($file[0].FullName, [Text.Encoding]::UTF8)) -Width $Width -Height $Height @range
+        if (-not $subtitles) { return $false }
+        [IO.File]::WriteAllText([IO.Path]::ChangeExtension($VideoPath, '.danmaku.ass'), $subtitles, (New-Object Text.UTF8Encoding($true)))
+        return $true
+    } catch {
+        return $false
+    } finally {
+        Remove-AppTempDirectoryQuietly $folder
+    }
 }
 
 # ----------------------------------------------------------------- Downloads
@@ -782,6 +1109,7 @@ function Get-WindowDownloadArguments {
         '--no-simulate',
         '--print', 'before_dl:EVDTITLE|%(title)s',
         '--print', 'before_dl:EVDSUBS|%(requested_subtitles|)s',
+        '--print', 'after_move:EVDSIZE|%(width)s|%(height)s',
         '--print', 'after_move:EVDFILE|%(filepath)s',
         # A running live stream would never finish.
         '--match-filters', '!is_live'
@@ -805,6 +1133,7 @@ function Invoke-WindowDownload {
     $null = [IO.Directory]::CreateDirectory($Configuration.DownloadDirectory)
     $arguments = @(Get-WindowDownloadArguments $Configuration $Item.Url $Item.Choice $Item.AllParts $Item.Options $Item.Index)
     $hasSubtitles = $false
+    $size = @(0, 0)
 
     $start = New-Object Diagnostics.ProcessStartInfo
     $start.FileName = $Configuration.YtDlpPath
@@ -826,6 +1155,8 @@ function Invoke-WindowDownload {
         while ($null -ne ($line = $process.StandardOutput.ReadLine())) {
             if ($line.StartsWith('EVDFILE|')) {
                 $State.FilePath = $line.Substring(8)
+            } elseif ($line -match '^EVDSIZE\|(\d+)\|(\d+)$') {
+                $size = @([int]$Matches[1], [int]$Matches[2])
             } elseif ($line.StartsWith('EVDTITLE|')) {
                 $State.Title = $line.Substring(9)
             } elseif ($line.StartsWith('EVDSUBS|')) {
@@ -853,6 +1184,14 @@ function Invoke-WindowDownload {
         if (-not $State.FilePath) { throw 'This is a live stream that is still running. Try again after it has ended.' }
         if ($Item.Options.Subtitles -and (-not $hasSubtitles -or ($errorText.Result -match 'Unable to download video subtitles'))) {
             $State.Note = 'Saved without subtitles, because none were available in this language.'
+        }
+        if ($Item.Options.Danmaku -and ($Item.Choice.Kind -ne 'audio') -and (Test-DanmakuSite $Item.Url)) {
+            $State.Status = 'Downloading danmaku...'
+            $State.Percent = -1
+            $State.Detail = ''
+            if (-not (Save-Danmaku $Configuration $Item $State.FilePath $size[0] $size[1])) {
+                $State.Note = (@($State.Note, 'Saved without danmaku, because none could be downloaded.') | Where-Object { $_ }) -join "`n"
+            }
         }
         return $State.FilePath
     } finally {
@@ -1113,6 +1452,7 @@ function Invoke-LanguageSelfTest {
     $texts += @(Get-ReportedTexts $guiPath { $true })
     $source = [IO.File]::ReadAllText($guiPath)
     $texts += @([regex]::Matches($source, '(?m)\s(?:Text|Content|Header|AutomationProperties\.Name)="([^"{]+)"') | ForEach-Object { $_.Groups[1].Value })
+    $texts = @($texts | Where-Object { @($script:AccountSites | ForEach-Object { $_.Name }) -notcontains $_ })
     if ($texts.Count -lt 80) { throw "Self-test failed: only $($texts.Count) window texts were found." }
     Select-Language 'ru'
     foreach ($text in $texts) {
@@ -1228,7 +1568,7 @@ function Invoke-EngineSelfTest {
     Assert-Equal $accountError.Split("`n")[0] 'Sign in to confirm your age.' 'account error'
 
     # A cookies file is copied, used, and the copy is removed.
-    $private = [pscustomobject]@{ PrivateFolders = (New-Object System.Collections.ArrayList) }
+    $private = [hashtable]::Synchronized(@{ PrivateFolders = (New-Object System.Collections.ArrayList); Accounts = @{} })
     $cookieFolder = New-AppTempDirectory
     try {
         $cookieFile = Join-Path $cookieFolder 'cookies.txt'
@@ -1243,6 +1583,43 @@ function Invoke-EngineSelfTest {
     } finally {
         Remove-AppTempDirectoryQuietly $cookieFolder
     }
+
+    # Sign-in: only the site's own cookies are kept, and only when signed in.
+    $browserCookies = '[{"domain":".bilibili.com","path":"/","secure":true,"expires":1900000000.5,"name":"SESSDATA","value":"a"},{"domain":".google.com","path":"/","secure":true,"expires":-1,"name":"SID","value":"b"},{"domain":"notbilibili.com","path":"/","secure":false,"expires":-1,"name":"x","value":"c"},{"domain":"www.bilibili.com","path":"/","secure":false,"expires":-1,"name":"y","value":"d"}]' | ConvertFrom-Json
+    $cookieText = ConvertTo-CookieText $browserCookies
+    Assert-Equal (Select-SiteCookies $cookieText $script:AccountSites[0]) ".bilibili.com`tTRUE`t/`tTRUE`t1900000000`tSESSDATA`ta`nwww.bilibili.com`tFALSE`t/`tFALSE`t0`ty`td" 'Bilibili cookies'
+    Assert-Equal (Select-SiteCookies $cookieText.Replace('SESSDATA', 'other') $script:AccountSites[0]) '' 'not signed in to Bilibili'
+    Assert-Equal (@(Get-BrowserProxyOption '--proxy=socks5h://127.0.0.1:1080') -join ' ') '--proxy-server=socks5://127.0.0.1:1080' 'browser proxy'
+    Assert-Equal (@(Get-BrowserProxyOption '--proxy=') -join ' ') '--no-proxy-server' 'browser without proxy'
+
+    # A renewed sign-in is kept, stored encrypted, and not restored after signing out.
+    $realDirectory = $script:ConfigDirectory
+    $script:ConfigDirectory = New-AppTempDirectory
+    try {
+        $renew = { param($code) $setup = [pscustomobject]@{ SignIn = 'app' }; $folder = Enter-SignIn $setup $private; $copy = @(Get-SignInArguments $setup)[1]
+            [IO.File]::WriteAllText($copy, [IO.File]::ReadAllText($copy).Replace('SESSDATA' + "`t" + 'a', 'SESSDATA' + "`t" + 'new')); if ($code) { Remove-Account $code }; Exit-SignIn $folder $private }
+        Save-AccountCookies 'bilibili' (Select-SiteCookies $cookieText $script:AccountSites[0])
+        if ([Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes((Get-AccountPath 'bilibili'))) -match 'SESSDATA') { throw 'Self-test failed: the sign-in was not encrypted.' }
+        & $renew ''
+        if ((Get-AccountCookies 'bilibili') -notmatch "SESSDATA`tnew") { throw 'Self-test failed: renewed cookies were not kept.' }
+        Save-AccountCookies 'bilibili' (Select-SiteCookies $cookieText $script:AccountSites[0])
+        & $renew 'bilibili'
+        if (Test-Account 'bilibili') { throw 'Self-test failed: signing out was undone.' }
+        if ($private.PrivateFolders.Count -or $private.Accounts.Count) { throw 'Self-test failed: a sign-in copy was left behind.' }
+    } finally {
+        Remove-AppTempDirectoryQuietly $script:ConfigDirectory
+        $script:ConfigDirectory = $realDirectory
+    }
+
+    # Danmaku
+    if (-not (Test-DanmakuSite 'https://www.bilibili.com/video/BV1') -or (Test-DanmakuSite 'https://example.com/bilibili.com/')) { throw 'Self-test failed: Bilibili was not recognised.' }
+    $comments = '<i><d p="70.5,1,25,16777215,1,0,a,1">Hello &amp; {bye}</d><d p="70.5,1,25,16711680,1,0,a,2">Second</d><d p="71,5,18,255,1,0,a,3">Top</d><d p="71,8,25,1,1,0,a,4">code</d><d p="5,1,25,1,1,0,a,5">early</d></i>'
+    $events = @((ConvertFrom-Danmaku $comments 1280 720 60 90) -split "`n" | Where-Object { $_ -like 'Dialogue:*' })
+    Assert-Equal $events.Count 3 'number of danmaku'
+    Assert-Equal $events[0] 'Dialogue: 0,0:00:10.50,0:00:22.50,Danmaku,,0,0,0,,{\move(1920,0,-358,0)}Hello & (bye)' 'scrolling danmaku'
+    if ($events[1] -notmatch '\\move\(1920,54,.*\\c&H0000FF&\}Second') { throw "Self-test failed: danmaku row or colour is wrong: $($events[1])" }
+    if ($events[2] -notmatch '\\an8\\pos\(960,0\)\\fs36\\c&HFF0000&\}Top') { throw "Self-test failed: fixed danmaku is wrong: $($events[2])" }
+    Assert-Equal (ConvertFrom-Danmaku '<i></i>' 0 0) '' 'no danmaku'
 
     # Update rules
     Assert-Equal (Get-FfmpegReleaseVersion 'ffmpeg version 8.0.1-essentials_build-www.gyan.dev Copyright') '8.0.1' 'standard FFmpeg'

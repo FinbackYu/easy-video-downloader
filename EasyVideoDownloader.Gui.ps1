@@ -179,6 +179,7 @@ trap {
                   <ComboBox x:Name="SubtitleModeBox" Grid.Row="1" Grid.Column="1" DisplayMemberPath="Label" Padding="8,7" Margin="8,0,0,0" AutomationProperties.Name="Save subtitles"/>
                 </Grid>
                 <CheckBox x:Name="DetailsBox" Content="Add title, artist and cover picture" Margin="0,14,0,0"/>
+                <CheckBox x:Name="DanmakuBox" Content="Save danmaku (Bilibili's scrolling comments)" Margin="0,10,0,0"/>
                 <StackPanel x:Name="PartPanel" Margin="0,14,0,0">
                   <TextBlock Text="Only download a part (optional)" FontWeight="SemiBold" Margin="0,0,0,6"/>
                   <WrapPanel>
@@ -240,6 +241,16 @@ trap {
             <StackPanel Margin="0,12,0,6">
               <Label Content="Use my account from" Target="{Binding ElementName=SignInBox}" Padding="0" Margin="0,0,0,6" FontWeight="SemiBold"/>
               <ComboBox x:Name="SignInBox" DisplayMemberPath="Label" Padding="8,7" AutomationProperties.Name="Use my account from"/>
+              <StackPanel x:Name="AccountPanel" Margin="0,6,0,0">
+
+                <DockPanel Margin="0,6,0,0">
+                  <Button x:Name="BilibiliButton" DockPanel.Dock="Right" Padding="12,5" MinWidth="110"/>
+                  <TextBlock Text="Bilibili" Width="90" VerticalAlignment="Center"/>
+                  <TextBlock x:Name="BilibiliText" Style="{StaticResource Muted}" VerticalAlignment="Center"/>
+                </DockPanel>
+                <TextBlock x:Name="AccountMessage" TextWrapping="Wrap" Margin="0,8,0,0" AutomationProperties.LiveSetting="Polite"/>
+                <TextBlock Style="{StaticResource Muted}" FontSize="12" Margin="0,8,0,0" Text="This app never sees your password. Your sign-in is stored encrypted on this computer only."/>
+              </StackPanel>
               <DockPanel x:Name="CookiePanel" Margin="0,10,0,0">
                 <Button x:Name="CookieButton" DockPanel.Dock="Right" Content="Choose file..." Padding="12,5" Margin="8,0,0,0"/>
                 <TextBlock x:Name="CookieText" Style="{StaticResource Muted}" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
@@ -303,6 +314,7 @@ $script:Shared = [hashtable]::Synchronized(@{
     ToolUsers      = 8
     Replacing      = $false
     PrivateFolders = [System.Collections.ArrayList]::Synchronized((New-Object System.Collections.ArrayList))
+    Accounts       = [hashtable]::Synchronized(@{})
 })
 $script:Tasks = New-Object System.Collections.ArrayList
 $script:Setup = $null
@@ -329,6 +341,7 @@ $script:ToolStatusSource = { '' }
 $script:UpdateResults = @()
 $script:UpdateError = ''
 $script:ProxyMessageSource = @{ Text = ''; Kind = 'Info'; Values = @() }
+$script:AccountMessageSource = @{ Text = ''; Kind = 'Info' }
 
 # ---------------------------------------------------------- Background tasks
 
@@ -397,6 +410,8 @@ function Update-Tasks {
 
     $working = Get-RunningTask @('find', 'setup')
     if ($working) { $Ui.ProgressStatus.Text = Get-LocalText $working.State.Status }
+    $signingIn = Get-RunningTask @('signin')
+    if ($signingIn -and ($signingIn.State.Status -ne $script:AccountMessageSource.Text)) { Show-AccountMessage $signingIn.State.Status }
     if ($script:CurrentItem) { Update-QueueRow $script:CurrentItem }
     Start-NextDownload
     $updating = Get-RunningTask @('update')
@@ -512,6 +527,9 @@ function Update-Controls {
     Set-Visible $Ui.VideoPanel ([bool]($ready -and ($script:Video -or $script:List)))
     Set-Visible $Ui.ListPanel ([bool]$script:List)
     Set-Visible $Ui.PartPanel (-not $script:List)
+    $addresses = if ($script:List) { @($script:List.Items | ForEach-Object { $_.Url }) } else { @($script:VideoUrl) }
+    Set-Visible $Ui.DanmakuBox (@($addresses | Where-Object { Test-DanmakuSite $_ }).Count -gt 0)
+    $Ui.BilibiliButton.IsEnabled = $idle -and -not (Get-RunningTask @('signin'))
     Set-Visible $Ui.FormatExpander (-not $script:List)
     Set-Visible $Ui.PlaylistButton ([bool]($script:Video -and (Get-PlaylistLink $script:VideoUrl)))
     foreach ($name in @('FindButton', 'PasteButton', 'UrlBox', 'QualityBox', 'FormatExpander', 'FolderButton', 'DownloadButton', 'InstallButton', 'LocateButton', 'ProxyModeBox', 'ProxyFields', 'SignInBox', 'CookiePanel', 'PlaylistButton', 'ListPanel', 'OptionsExpander')) {
@@ -623,14 +641,63 @@ function Start-ProxyTest {
 function Update-SignInTexts {
     $choices = @(
         [pscustomobject]@{ Code = 'off'; Label = (Get-LocalText 'Nowhere (not signed in)') }
-        [pscustomobject]@{ Code = 'firefox'; Label = 'Firefox' }
+        [pscustomobject]@{ Code = 'app'; Label = (Get-LocalText 'My Bilibili sign-in') }
+        [pscustomobject]@{ Code = 'firefox'; Label = (Get-LocalText 'Firefox (YouTube and other sites)') }
         [pscustomobject]@{ Code = 'file'; Label = (Get-LocalText 'Cookies file (cookies.txt)') }
     )
     $selected = $script:Preferences.SignIn
     $Ui.SignInBox.ItemsSource = $choices
     $Ui.SignInBox.SelectedItem = @($choices | Where-Object { $_.Code -eq $selected })[0]
     $Ui.CookieText.Text = if ($script:Preferences.CookieFile) { $script:Preferences.CookieFile } else { Get-LocalText 'No file chosen' }
-    Set-Visible $Ui.CookiePanel ($selected -eq 'file')
+    foreach ($site in $script:AccountSites) {
+        $signedIn = Test-Account $site.Code
+        $Ui["$($site.Name)Text"].Text = if ($signedIn) { Get-LocalText 'Signed in' } else { Get-LocalText 'Not signed in' }
+        $Ui["$($site.Name)Button"].Content = if ($signedIn) { Get-LocalText 'Sign out' } else { Get-LocalText 'Sign in' }
+        [Windows.Automation.AutomationProperties]::SetName($Ui["$($site.Name)Button"], "$($site.Name): $($Ui["$($site.Name)Button"].Content)")
+    }
+    Show-AccountMessage $script:AccountMessageSource.Text $script:AccountMessageSource.Kind
+    Update-SignInPanels
+}
+
+function Update-SignInPanels {
+    # The sign-in buttons also show while nothing is chosen, so they are found.
+    Set-Visible $Ui.AccountPanel (@('off', 'app') -contains $script:Preferences.SignIn)
+    Set-Visible $Ui.CookiePanel ($script:Preferences.SignIn -eq 'file')
+}
+
+function Show-AccountMessage {
+    param([string]$Text, [ValidateSet('Info', 'Error')][string]$Kind = 'Info')
+
+    $script:AccountMessageSource = @{ Text = $Text; Kind = $Kind }
+    Set-Visible $Ui.AccountMessage ([bool]$Text)
+    $Ui.AccountMessage.Text = Get-LocalText $Text
+    $Ui.AccountMessage.Foreground = if ($Kind -eq 'Error') { '#8E1B16' } else { '#0B3E6F' }
+}
+
+function Set-SignInMode {
+    param([string]$Mode)
+
+    $script:Preferences.SignIn = $Mode
+    Save-Preferences $script:Preferences
+    Update-SignInTexts
+}
+
+function Invoke-AccountButton {
+    param([string]$Code)
+
+    if (Test-Account $Code) {
+        Remove-Account $Code
+        Show-AccountMessage ''
+        $left = @($script:AccountSites | Where-Object { Test-Account $_.Code }).Count
+        Set-SignInMode $(if ($left -eq 0) { 'off' } else { $script:Preferences.SignIn })
+        return
+    }
+    if ((Get-RunningTask @('signin')) -or -not (Sync-Proxy)) { return }
+    $configuration = Get-TaskConfiguration
+    Start-BackgroundTask -Name 'signin' -Arguments @{ Code = $Code; ProxyArgument = $configuration.ProxyArgument } `
+        -Body { param($Code, $ProxyArgument) Invoke-AccountSignIn $Code $ProxyArgument $Shared $State } `
+        -OnSuccess { Show-Message ''; Show-AccountMessage ''; Set-SignInMode 'app' } `
+        -OnFailure { param($Message) Show-AccountMessage $Message 'Error'; Update-SignInTexts }
 }
 
 function Test-SignIn {
@@ -641,6 +708,8 @@ function Test-SignIn {
     } elseif (($script:Preferences.SignIn -eq 'file') -and
         (-not $script:Preferences.CookieFile -or -not (Test-Path -LiteralPath $script:Preferences.CookieFile -PathType Leaf))) {
         $problem = 'Choose a cookies.txt file first.'
+    } elseif (($script:Preferences.SignIn -eq 'app') -and -not @($script:AccountSites | Where-Object { Test-Account $_.Code }).Count) {
+        $problem = 'Sign in to Bilibili first.'
     }
     if (-not $problem) { return $true }
     $Ui.SignInExpander.IsExpanded = $true
@@ -889,6 +958,7 @@ function Save-Options {
     if ($Ui.SubtitleBox.SelectedItem) { $script:Preferences.SubtitleLanguage = $Ui.SubtitleBox.SelectedItem.Code }
     if ($Ui.SubtitleModeBox.SelectedItem) { $script:Preferences.SubtitleMode = $Ui.SubtitleModeBox.SelectedItem.Code }
     $script:Preferences.AddDetails = [bool]$Ui.DetailsBox.IsChecked
+    $script:Preferences.Danmaku = [bool]$Ui.DanmakuBox.IsChecked
     Save-Preferences $script:Preferences
 }
 
@@ -919,6 +989,7 @@ function Start-Download {
         Subtitles    = $script:Preferences.SubtitleLanguage
         SubtitleMode = $script:Preferences.SubtitleMode
         AddDetails   = $script:Preferences.AddDetails
+        Danmaku      = $script:Preferences.Danmaku
         Section      = $section
     }
 
@@ -1125,6 +1196,7 @@ $script:StaticTexts = @(Get-StaticTexts $script:Window | Where-Object { ($_.Elem
 $script:StaticTexts += @($Ui.FormatList.View.Columns | ForEach-Object { [pscustomobject]@{ Element = $_; Property = 'Header'; Text = [string]$_.Header } })
 
 $Ui.DetailsBox.IsChecked = $script:Preferences.AddDetails
+$Ui.DanmakuBox.IsChecked = $script:Preferences.Danmaku
 $Ui.QueueList.ItemsSource = $script:QueueTable.DefaultView
 $Ui.ProxyTypeBox.ItemsSource = @('HTTP', 'SOCKS5')
 $Ui.ProxyTypeBox.SelectedItem = $script:Preferences.ProxyType.ToUpperInvariant()
@@ -1201,9 +1273,11 @@ $Ui.ClearQueueButton.Add_Click({
 $Ui.SignInBox.Add_SelectionChanged({
     if (-not $Ui.SignInBox.SelectedItem) { return }
     $script:Preferences.SignIn = $Ui.SignInBox.SelectedItem.Code
-    Set-Visible $Ui.CookiePanel ($script:Preferences.SignIn -eq 'file')
+    Update-SignInPanels
     Save-Preferences $script:Preferences
 })
+
+$Ui.BilibiliButton.Add_Click({ Invoke-AccountButton 'bilibili' })
 $Ui.CookieButton.Add_Click({
     $dialog = New-Object Microsoft.Win32.OpenFileDialog
     $dialog.Filter = 'cookies.txt|*.txt'
@@ -1247,6 +1321,8 @@ $script:Window.Add_Closing({
         if ($answer -ne 'Yes') { $EventInfo.Cancel = $true; return }
         Stop-AllDownloads
     }
+    $signingIn = Get-RunningTask @('signin')
+    if ($signingIn) { Stop-ProcessTree $signingIn.State.ProcessId }
 })
 $script:Window.Dispatcher.Add_UnhandledException({
     param($Source, $EventInfo)

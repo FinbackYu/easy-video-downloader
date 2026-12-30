@@ -15,7 +15,8 @@ Paste a video link, pick a quality, and select **Download**. The app installs th
 - Title, artist and cover picture added to the file
 - Only a part of a video, if that is all you need
 - MP3, M4A, Opus, FLAC and WAV audio
-- Optional sign-in for videos that need your account
+- Optional sign-in for videos that need your account, such as membership videos: directly for Bilibili, or through Firefox or a cookies file for YouTube and other sites
+- Bilibili danmaku (scrolling comments), saved so that video players can show them
 - Progress, speed and time left, with Cancel and Retry for each download
 - Keeps yt-dlp, Deno and FFmpeg up to date automatically
 - Available in English, Simplified Chinese, Spanish, Russian and French
@@ -94,16 +95,26 @@ Where a video comes in several sizes, the file name includes the size, so two qu
 - **Subtitles** lists the languages a video offers. Those marked *automatic* are created by the site and can contain mistakes. For playlists, choose a language; videos without it are saved without subtitles.
 - **Save subtitles** puts them inside the video, where the player can turn them on, or in a separate `.srt` file.
 - **Add title, artist and cover picture** is on by default. With **Best quality**, this and subtitles inside the video produce an MKV file, because WebM cannot hold them. WAV files cannot hold a cover, and exact formats get only the title and artist.
+- **Save danmaku** appears for Bilibili videos. The scrolling comments are saved next to the video in a `.danmaku.ass` file. Many players, such as VLC, mpv and PotPlayer, can load it as a subtitle. Very crowded moments leave some comments out, and special animated comments are not included.
 - **Only download a part** takes times such as `1:30` and `1:02:03`. Leave one empty for the beginning or the end. The part may start a few seconds early.
 
 ### Account sign-in
 
-Some videos need an account: age-restricted, members-only or private ones you have access to. Open **Account sign-in** and choose where your sign-in comes from:
+Some videos need an account: age-restricted, members-only or private ones you have access to. Bilibili also offers its higher qualities only to signed-in users, and some only to paying members.
 
-- **Firefox:** sign in to the site in Firefox first.
+**Bilibili:** open **Account sign-in** and select **Sign in**. A Microsoft Edge (or Google Chrome) window opens with Bilibili's own sign-in page. Sign in there as usual, or scan the QR code with the Bilibili app; the window closes by itself when you are done. You need to do this once, even if you are already signed in to Bilibili in your usual browser, because browsers do not share their sign-ins with other programs.
+
+- The app never sees your password. It keeps only the cookies of that site, encrypted by Windows for your user account, in `%LOCALAPPDATA%\EasyVideoDownloader`.
+- The window uses a temporary profile. It looks plain, without your bookmarks and saved logins, and your normal browser is not affected.
+- **Sign out** deletes the saved cookies from this computer. To end the session on the site as well, use the site's own list of signed-in devices.
+- Your account must have access to the video. Signing in does not unlock memberships you do not have.
+
+**YouTube and other sites:** Google does not allow signing in through a window that an app opens, so choose one of these under **Use my account from**:
+
+- **Firefox:** sign in to the site in Firefox first. Firefox does not have to be your default browser.
 - **Cookies file:** a `cookies.txt` file in Netscape format, exported from your browser. The app works with a temporary copy, which it deletes afterwards. Treat this file like a password, because anyone who has it can use your account.
 
-Chrome and Edge protect their cookies on Windows, so they are not offered. Sign-in is off by default. It gives yt-dlp access to your signed-in sessions, and sites may restrict accounts that download a lot, so turn it on only when you need it. DRM-protected video, such as Netflix, does not work even with an account.
+Your everyday Chrome and Edge protect their cookies on Windows, so the app cannot reuse them. Sign-in is off by default. It gives yt-dlp access to your signed-in sessions, and sites may restrict accounts that download a lot, so turn it on only when you need it. DRM-protected video, such as Netflix, does not work even with an account.
 
 ### Languages
 
