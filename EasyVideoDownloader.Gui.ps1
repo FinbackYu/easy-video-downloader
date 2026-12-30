@@ -107,8 +107,10 @@ trap {
             <DockPanel>
               <Button x:Name="FindButton" DockPanel.Dock="Right" Style="{StaticResource Primary}" Content="Find video" Margin="8,0,0,0"/>
               <Button x:Name="PasteButton" DockPanel.Dock="Right" Content="Paste" Margin="8,0,0,0"/>
-              <TextBox x:Name="UrlBox" Padding="8,7" VerticalContentAlignment="Center" BorderBrush="#8A97A5" AutomationProperties.Name="Video link"/>
+              <TextBox x:Name="UrlBox" Padding="8,7" VerticalContentAlignment="Center" BorderBrush="#8A97A5" AutomationProperties.Name="Video link"
+                       AcceptsReturn="True" MaxLines="5" VerticalScrollBarVisibility="Auto"/>
             </DockPanel>
+            <TextBlock Style="{StaticResource Muted}" FontSize="12" Margin="0,6,0,0" Text="Paste one link, a playlist or channel, or several links on separate lines."/>
           </StackPanel>
         </Border>
 
@@ -125,8 +127,24 @@ trap {
               <StackPanel>
                 <TextBlock x:Name="VideoTitle" FontSize="16" FontWeight="SemiBold" TextWrapping="Wrap" MaxHeight="66" TextTrimming="CharacterEllipsis"/>
                 <TextBlock x:Name="VideoDetail" Style="{StaticResource Muted}" Margin="0,4,0,0"/>
+                <Button x:Name="PlaylistButton" Content="Show the whole playlist" HorizontalAlignment="Left" Padding="10,4" FontSize="12" Margin="0,8,0,0"/>
               </StackPanel>
             </DockPanel>
+            <StackPanel x:Name="ListPanel" Margin="0,0,0,16">
+              <CheckBox x:Name="SelectAllBox" Content="Select all" IsChecked="True" Margin="6,0,0,6"/>
+              <ListBox x:Name="VideoList" Height="210" ScrollViewer.HorizontalScrollBarVisibility="Disabled" HorizontalContentAlignment="Stretch" AutomationProperties.LabeledBy="{Binding ElementName=VideoTitle}">
+                <ListBox.ItemTemplate>
+                  <DataTemplate>
+                    <DockPanel>
+                      <TextBlock DockPanel.Dock="Right" Text="{Binding Duration}" Foreground="#566372" Margin="10,0,4,0"/>
+                      <CheckBox IsChecked="{Binding Selected}" VerticalContentAlignment="Center">
+                        <TextBlock Text="{Binding Title}" TextTrimming="CharacterEllipsis"/>
+                      </CheckBox>
+                    </DockPanel>
+                  </DataTemplate>
+                </ListBox.ItemTemplate>
+              </ListBox>
+            </StackPanel>
             <Label Content="Quality" Target="{Binding ElementName=QualityBox}" Padding="0" Margin="0,0,0,6" FontWeight="SemiBold"/>
             <ComboBox x:Name="QualityBox" DisplayMemberPath="Label" Padding="8,7" AutomationProperties.Name="Quality"/>
             <Expander x:Name="FormatExpander" Header="Choose an exact format instead" Margin="0,10,0,0">
@@ -144,6 +162,35 @@ trap {
                 </ListView.View>
               </ListView>
             </Expander>
+            <Expander x:Name="OptionsExpander" Header="More options" Margin="0,10,0,0">
+              <StackPanel Margin="26,10,0,0">
+                <Grid>
+                  <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="*"/>
+                  </Grid.ColumnDefinitions>
+                  <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                  </Grid.RowDefinitions>
+                  <Label Content="Subtitles" Target="{Binding ElementName=SubtitleBox}" Padding="0" Margin="0,0,0,6" FontWeight="SemiBold"/>
+                  <Label Content="Save subtitles" Target="{Binding ElementName=SubtitleModeBox}" Grid.Column="1" Padding="0" Margin="8,0,0,6" FontWeight="SemiBold"/>
+                  <ComboBox x:Name="SubtitleBox" Grid.Row="1" DisplayMemberPath="Label" Padding="8,7" AutomationProperties.Name="Subtitles"/>
+                  <ComboBox x:Name="SubtitleModeBox" Grid.Row="1" Grid.Column="1" DisplayMemberPath="Label" Padding="8,7" Margin="8,0,0,0" AutomationProperties.Name="Save subtitles"/>
+                </Grid>
+                <CheckBox x:Name="DetailsBox" Content="Add title, artist and cover picture" Margin="0,14,0,0"/>
+                <StackPanel x:Name="PartPanel" Margin="0,14,0,0">
+                  <TextBlock Text="Only download a part (optional)" FontWeight="SemiBold" Margin="0,0,0,6"/>
+                  <WrapPanel>
+                    <Label Content="From" Target="{Binding ElementName=PartFromBox}" Padding="0" VerticalAlignment="Center"/>
+                    <TextBox x:Name="PartFromBox" Width="90" Padding="8,6" Margin="8,0,16,0" BorderBrush="#8A97A5" AutomationProperties.Name="From"/>
+                    <Label Content="To" Target="{Binding ElementName=PartToBox}" Padding="0" VerticalAlignment="Center"/>
+                    <TextBox x:Name="PartToBox" Width="90" Padding="8,6" Margin="8,0,0,0" BorderBrush="#8A97A5" AutomationProperties.Name="To"/>
+                  </WrapPanel>
+                  <TextBlock Style="{StaticResource Muted}" FontSize="12" Margin="0,6,0,0" Text="For example 1:30 to 3:00. The part may start a few seconds early."/>
+                </StackPanel>
+              </StackPanel>
+            </Expander>
             <TextBlock Text="Save to" FontWeight="SemiBold" Margin="0,16,0,6"/>
             <DockPanel>
               <Button x:Name="FolderButton" DockPanel.Dock="Right" Content="Change..." Padding="12,5" Margin="8,0,0,0"/>
@@ -155,7 +202,6 @@ trap {
 
         <Border x:Name="ProgressPanel" Style="{StaticResource Card}" Visibility="Collapsed">
           <DockPanel>
-            <Button x:Name="CancelButton" DockPanel.Dock="Right" Content="Cancel" Margin="14,0,0,0" VerticalAlignment="Center"/>
             <StackPanel>
               <TextBlock x:Name="ProgressStatus" FontWeight="SemiBold" TextWrapping="Wrap"/>
               <ProgressBar x:Name="ProgressBar" Height="8" Margin="0,8" Foreground="#0F6CBD" Background="#E6EBF0" BorderThickness="0" AutomationProperties.Name="Progress"/>
@@ -164,14 +210,43 @@ trap {
           </DockPanel>
         </Border>
 
-        <Border x:Name="DonePanel" CornerRadius="8" Padding="16" Background="#E7F5EC" BorderBrush="#A9D8B8" BorderThickness="1" Visibility="Collapsed">
-          <DockPanel>
-            <Button x:Name="ShowFileButton" DockPanel.Dock="Right" Content="Show in folder" Margin="14,0,0,0" VerticalAlignment="Center"/>
-            <StackPanel>
-              <TextBlock Text="Download complete" FontWeight="SemiBold" Foreground="#0E5A2C"/>
-              <TextBlock x:Name="DoneText" TextWrapping="Wrap" Margin="0,4,0,0"/>
+        <Border x:Name="QueuePanel" Style="{StaticResource Card}" Visibility="Collapsed">
+          <StackPanel>
+            <DockPanel Margin="0,0,0,8">
+              <Button x:Name="ClearQueueButton" DockPanel.Dock="Right" Content="Clear finished" Padding="10,4" FontSize="12" Margin="8,0,0,0"/>
+              <Button x:Name="CancelAllButton" DockPanel.Dock="Right" Content="Cancel all" Padding="10,4" FontSize="12" Margin="8,0,0,0"/>
+              <TextBlock Text="Downloads" FontWeight="SemiBold" VerticalAlignment="Center"/>
+              <TextBlock x:Name="QueueSummary" Style="{StaticResource Muted}" FontSize="12" Margin="12,0,0,0" VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite"/>
+            </DockPanel>
+            <ListBox x:Name="QueueList" MaxHeight="300" BorderThickness="0" ScrollViewer.HorizontalScrollBarVisibility="Disabled" HorizontalContentAlignment="Stretch" AutomationProperties.Name="Downloads">
+              <ListBox.ItemTemplate>
+                <DataTemplate>
+                  <DockPanel Margin="0,6">
+                    <Button DockPanel.Dock="Right" Tag="remove" Content="{Binding Remove}" Visibility="{Binding RemoveVisible}" Padding="10,4" FontSize="12" Margin="8,0,0,0" VerticalAlignment="Center"/>
+                    <Button DockPanel.Dock="Right" Tag="action" Content="{Binding Action}" Visibility="{Binding ActionVisible}" Padding="10,4" FontSize="12" Margin="8,0,0,0" VerticalAlignment="Center"/>
+                    <StackPanel>
+                      <TextBlock Text="{Binding Title}" TextTrimming="CharacterEllipsis" FontWeight="SemiBold"/>
+                      <ProgressBar Value="{Binding Percent, Mode=OneWay}" IsIndeterminate="{Binding Waiting}" Visibility="{Binding BarVisible}" Height="6" Margin="0,6,0,4" Foreground="#0F6CBD" Background="#E6EBF0" BorderThickness="0"/>
+                      <TextBlock Text="{Binding Detail}" Foreground="#566372" FontSize="12" TextWrapping="Wrap"/>
+                    </StackPanel>
+                  </DockPanel>
+                </DataTemplate>
+              </ListBox.ItemTemplate>
+            </ListBox>
+          </StackPanel>
+        </Border>
+        <Border Style="{StaticResource Card}" Padding="16,10" Margin="0,0,0,8">
+          <Expander x:Name="SignInExpander" Header="Account sign-in">
+            <StackPanel Margin="0,12,0,6">
+              <Label Content="Use my account from" Target="{Binding ElementName=SignInBox}" Padding="0" Margin="0,0,0,6" FontWeight="SemiBold"/>
+              <ComboBox x:Name="SignInBox" DisplayMemberPath="Label" Padding="8,7" AutomationProperties.Name="Use my account from"/>
+              <DockPanel x:Name="CookiePanel" Margin="0,10,0,0">
+                <Button x:Name="CookieButton" DockPanel.Dock="Right" Content="Choose file..." Padding="12,5" Margin="8,0,0,0"/>
+                <TextBlock x:Name="CookieText" Style="{StaticResource Muted}" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+              </DockPanel>
+              <TextBlock Style="{StaticResource Muted}" FontSize="12" Margin="0,10,0,0" Text="Only use this for videos your account may watch. It gives yt-dlp access to your signed-in sessions, and sites may restrict accounts that download a lot. For Firefox, sign in to the site there first."/>
             </StackPanel>
-          </DockPanel>
+          </Expander>
         </Border>
 
         <Border Style="{StaticResource Card}" Padding="16,10" Margin="0,0,0,8">
@@ -224,14 +299,28 @@ foreach ($node in $xaml.SelectNodes('//*[@*[local-name()="Name" and namespace-ur
 }
 
 $script:Shared = [hashtable]::Synchronized(@{
-    ToolLock  = (New-Object Threading.SemaphoreSlim(1, 1))
-    Replacing = $false
+    ToolLock       = (New-Object Threading.SemaphoreSlim(8, 8))
+    ToolUsers      = 8
+    Replacing      = $false
+    PrivateFolders = [System.Collections.ArrayList]::Synchronized((New-Object System.Collections.ArrayList))
 })
 $script:Tasks = New-Object System.Collections.ArrayList
 $script:Setup = $null
 $script:Video = $null
 $script:VideoUrl = ''
-$script:LastFile = ''
+$script:VideoIndex = 1
+$script:List = $null
+$script:SubtitleItems = @()
+$script:QueueItems = New-Object System.Collections.ArrayList
+$script:CurrentItem = $null
+$script:NextItemId = 1
+
+# Rows of a DataTable tell the window about their changes by themselves.
+$script:ListTable = New-Object Data.DataTable
+foreach ($column in @(@('Selected', [bool]), @('Title', [string]), @('Duration', [string]), @('Position', [int]))) { $null = $script:ListTable.Columns.Add($column[0], $column[1]) }
+$script:QueueTable = New-Object Data.DataTable
+foreach ($column in @(@('Id', [int]), @('Title', [string]), @('Detail', [string]), @('Percent', [double]), @('Waiting', [bool]), @('BarVisible', [string]),
+        @('Action', [string]), @('ActionVisible', [string]), @('Remove', [string]), @('RemoveVisible', [string]))) { $null = $script:QueueTable.Columns.Add($column[0], $column[1]) }
 $script:Preferences = Get-Preferences
 $script:Qualities = @()
 $script:ExactFormats = @()
@@ -252,7 +341,7 @@ function Start-BackgroundTask {
         [Parameter(Mandatory = $true)][scriptblock]$OnFailure
     )
 
-    if (@('update', 'proxytest') -notcontains $Name) {
+    if (@('find', 'setup') -contains $Name) {
         # Do not briefly show what the previous task last reported.
         $Ui.ProgressStatus.Text = ''
         $Ui.ProgressDetail.Text = ''
@@ -306,13 +395,10 @@ function Update-Tasks {
         Update-Controls
     }
 
-    $working = Get-RunningTask @('find', 'download', 'setup')
-    if ($working) {
-        $Ui.ProgressStatus.Text = if ($working.State.Cancel) { Get-LocalText 'Cancelling...' } else { Get-LocalText $working.State.Status }
-        $Ui.ProgressDetail.Text = Get-LocalDetail $working.State.Detail
-        $Ui.ProgressBar.IsIndeterminate = $working.State.Percent -lt 0
-        if ($working.State.Percent -ge 0) { $Ui.ProgressBar.Value = $working.State.Percent }
-    }
+    $working = Get-RunningTask @('find', 'setup')
+    if ($working) { $Ui.ProgressStatus.Text = Get-LocalText $working.State.Status }
+    if ($script:CurrentItem) { Update-QueueRow $script:CurrentItem }
+    Start-NextDownload
     $updating = Get-RunningTask @('update')
     if ($updating -and $updating.State.Status) { $Ui.ToolStatus.Text = Get-LocalText $updating.State.Status }
 }
@@ -399,8 +485,13 @@ function Set-WindowLanguage {
         }
     }
     Update-ChoiceTexts
+    Update-OptionTexts
+    Update-ListTexts
     Update-SetupText
+    Update-SignInTexts
     Update-ProxyTexts
+    foreach ($item in @($script:QueueItems)) { Update-QueueRow $item }
+    Update-QueueSummary
     Show-Message $script:MessageSource.Text $script:MessageSource.Kind $script:MessageSource.Values
     Set-ToolStatus $script:ToolStatusSource
 }
@@ -410,15 +501,20 @@ function Test-SetupReady {
 }
 
 function Update-Controls {
-    $working = Get-RunningTask @('find', 'download', 'setup')
+    # Videos can be looked up while others are downloading.
+    $working = Get-RunningTask @('find', 'setup')
     $idle = -not $working
     $ready = [bool](Test-SetupReady)
     Set-Visible $Ui.ProgressPanel ([bool]$working)
-    Set-Visible $Ui.CancelButton ([bool]($working -and ($working.Name -eq 'download')))
+    Set-Visible $Ui.QueuePanel ($script:QueueItems.Count -gt 0)
     Set-Visible $Ui.SetupPanel ([bool]($script:Setup -and -not $ready))
     Set-Visible $Ui.LinkPanel $ready
-    Set-Visible $Ui.VideoPanel ([bool]($ready -and $script:Video))
-    foreach ($name in @('FindButton', 'PasteButton', 'UrlBox', 'QualityBox', 'FormatExpander', 'FolderButton', 'DownloadButton', 'InstallButton', 'LocateButton', 'ProxyModeBox', 'ProxyFields')) {
+    Set-Visible $Ui.VideoPanel ([bool]($ready -and ($script:Video -or $script:List)))
+    Set-Visible $Ui.ListPanel ([bool]$script:List)
+    Set-Visible $Ui.PartPanel (-not $script:List)
+    Set-Visible $Ui.FormatExpander (-not $script:List)
+    Set-Visible $Ui.PlaylistButton ([bool]($script:Video -and (Get-PlaylistLink $script:VideoUrl)))
+    foreach ($name in @('FindButton', 'PasteButton', 'UrlBox', 'QualityBox', 'FormatExpander', 'FolderButton', 'DownloadButton', 'InstallButton', 'LocateButton', 'ProxyModeBox', 'ProxyFields', 'SignInBox', 'CookiePanel', 'PlaylistButton', 'ListPanel', 'OptionsExpander')) {
         $Ui[$name].IsEnabled = $idle
     }
     $Ui.ProxyTestButton.IsEnabled = $idle -and -not (Get-RunningTask @('proxytest'))
@@ -500,8 +596,12 @@ function Sync-Proxy {
 
 function Get-TaskConfiguration {
     $configuration = $script:Setup | Select-Object *
-    $argument = Get-ProxyArgument $script:Preferences.ProxyMode (Get-ProxyFromForm)
-    $configuration | Add-Member -NotePropertyName ProxyArgument -NotePropertyValue $argument -Force
+    # The form may be half edited while the queue moves on, so the saved values
+    # are used.
+    $proxy = ConvertTo-ProxyAddress $script:Preferences.ProxyType $script:Preferences.ProxyAddress $script:Preferences.ProxyPort
+    $configuration | Add-Member -NotePropertyName ProxyArgument -NotePropertyValue (Get-ProxyArgument $script:Preferences.ProxyMode $proxy) -Force
+    $configuration | Add-Member -NotePropertyName SignIn -NotePropertyValue $script:Preferences.SignIn -Force
+    $configuration | Add-Member -NotePropertyName CookieFile -NotePropertyValue $script:Preferences.CookieFile -Force
     return $configuration
 }
 
@@ -516,6 +616,36 @@ function Start-ProxyTest {
             Show-ProxyMessage $answer.Text $(if ($answer.Success) { 'Success' } else { 'Error' }) $answer.Values
         } `
         -OnFailure { param($Message) Show-ProxyMessage 'YouTube could not be reached: {0}' 'Error' @($Message) }
+}
+
+# ------------------------------------------------------------------ Sign-in
+
+function Update-SignInTexts {
+    $choices = @(
+        [pscustomobject]@{ Code = 'off'; Label = (Get-LocalText 'Nowhere (not signed in)') }
+        [pscustomobject]@{ Code = 'firefox'; Label = 'Firefox' }
+        [pscustomobject]@{ Code = 'file'; Label = (Get-LocalText 'Cookies file (cookies.txt)') }
+    )
+    $selected = $script:Preferences.SignIn
+    $Ui.SignInBox.ItemsSource = $choices
+    $Ui.SignInBox.SelectedItem = @($choices | Where-Object { $_.Code -eq $selected })[0]
+    $Ui.CookieText.Text = if ($script:Preferences.CookieFile) { $script:Preferences.CookieFile } else { Get-LocalText 'No file chosen' }
+    Set-Visible $Ui.CookiePanel ($selected -eq 'file')
+}
+
+function Test-SignIn {
+    # Stops with an explanation instead of continuing without the account.
+    $problem = ''
+    if (($script:Preferences.SignIn -eq 'firefox') -and -not (Test-FirefoxProfile)) {
+        $problem = 'Firefox was not found on this computer. Install it and sign in to the site there, or use a cookies file.'
+    } elseif (($script:Preferences.SignIn -eq 'file') -and
+        (-not $script:Preferences.CookieFile -or -not (Test-Path -LiteralPath $script:Preferences.CookieFile -PathType Leaf))) {
+        $problem = 'Choose a cookies.txt file first.'
+    }
+    if (-not $problem) { return $true }
+    $Ui.SignInExpander.IsExpanded = $true
+    Show-Message $problem 'Error'
+    return $false
 }
 
 # -------------------------------------------------------------------- Setup
@@ -591,39 +721,72 @@ function Start-ToolUpdate {
 # ------------------------------------------------------------ Find a video
 
 function Start-FindVideo {
-    $url = $Ui.UrlBox.Text.Trim()
-    if (-not (Test-SetupReady) -or (Get-RunningTask @('find', 'download', 'setup'))) { return }
+    if (-not (Test-SetupReady) -or (Get-RunningTask @('find', 'setup'))) { return }
     $script:Video = $null
-    Set-Visible $Ui.DonePanel $false
-    if (-not (Test-VideoUrl $url)) {
+    $script:List = $null
+    $links = @(Get-LinksFromText $Ui.UrlBox.Text)
+    if ($links.Count -eq 0) {
         Show-Message 'Paste a complete video link that starts with https:// or http://.' 'Error'
         Update-Controls
         return
     }
     Show-Message ''
-    if (-not (Sync-Proxy)) { Update-Controls; return }
-    $script:VideoUrl = $url
-    Start-BackgroundTask -Name 'find' -Arguments @{ Configuration = (Get-TaskConfiguration); Url = $url } `
+    if (-not (Test-SignIn) -or -not (Sync-Proxy)) { Update-Controls; return }
+    if ($links.Count -gt 1) {
+        $items = @($links | ForEach-Object { [pscustomobject]@{ Title = $_; Url = $_; Index = 1; Duration = '' } })
+        Show-VideoList ([pscustomobject]@{ Title = ''; Items = $items; Limited = $false })
+        Update-Controls
+        return
+    }
+    Find-Link $links[0]
+}
+
+function Find-Link {
+    param([string]$Url)
+
+    Start-BackgroundTask -Name 'find' -Arguments @{ Configuration = (Get-TaskConfiguration); Url = $Url } `
         -Body {
             param($Configuration, $Url)
-            # The terminal app asks before using the first video of a playlist.
-            # Here the window explains it, and the user decides by downloading.
-            function Read-Host { $State.IsPlaylist = $true; return 'y' }
             Enter-ToolLock $Shared $State
-            try { Get-VideoInformation -Configuration $Configuration -Url $Url } finally { $null = $Shared.ToolLock.Release() }
+            $private = ''
+            try {
+                $private = Enter-SignIn $Configuration $Shared
+                Get-LinkInformation $Configuration $Url
+            } finally {
+                Exit-SignIn $private $Shared
+                $null = $Shared.ToolLock.Release()
+            }
         } `
-        -OnSuccess { param($Result, $State) Show-Video $Result[-1] $State.IsPlaylist } `
+        -OnSuccess {
+            param($Result)
+            $found = $Result[-1]
+            if ($found.Kind -eq 'list') {
+                Show-VideoList $found
+            } else {
+                Show-Video $found.Information $found.Url $found.Index
+            }
+        } `
         -OnFailure { param($Message) Show-Message $Message 'Error' }
 }
 
+function Set-PreferredQuality {
+    $preferred = 0
+    for ($i = 0; $i -lt $script:Qualities.Count; $i++) {
+        if ($script:Qualities[$i].Label -like '*MP4*') { $preferred = $i; break }
+    }
+    $Ui.QualityBox.SelectedIndex = $preferred
+}
+
 function Show-Video {
-    param($Information, [bool]$IsPlaylist)
+    param($Information, [string]$Url, [int]$Index = 1)
 
     if (Get-PropertyValue $Information 'is_live') {
         Show-Message 'This is a live stream that is still running. Try again after it has ended.' 'Error'
         return
     }
     $script:Video = $Information
+    $script:VideoUrl = $Url
+    $script:VideoIndex = $Index
     $title = Get-PropertyValue $Information 'title'
     $Ui.VideoTitle.Text = if ($title) { [string]$title } else { Get-LocalText 'Untitled video' }
     $Ui.VideoDetail.Text = (@((Get-PropertyValue $Information 'uploader'), (Format-Duration (Get-PropertyValue $Information 'duration'))) |
@@ -648,70 +811,250 @@ function Show-Video {
         }
     }
 
-    $choices = @(Get-QualityChoices $Information)
-    $script:Qualities = $choices
-    $preferred = 0
-    for ($i = 0; $i -lt $choices.Count; $i++) {
-        if ($choices[$i].Label -like '*MP4*') { $preferred = $i; break }
-    }
-
     # The first two entries are the terminal app's own shortcuts. yt-dlp lists
     # the best formats last, so the order is reversed.
     $exactFormats = @(Get-FormatChoices $Information | Select-Object -Skip 2)
     [array]::Reverse($exactFormats)
     $script:ExactFormats = $exactFormats
+    $script:Qualities = @(Get-QualityChoices $Information)
+    $script:SubtitleItems = @(Get-SubtitleChoices $Information $script:LanguageCode)
     Update-ChoiceTexts
-    $Ui.QualityBox.SelectedIndex = $preferred
+    Update-OptionTexts
+    Set-PreferredQuality
     $Ui.FormatList.SelectedIndex = -1
     $Ui.FormatExpander.IsExpanded = $false
+    $Ui.PartFromBox.Text = ''
+    $Ui.PartToBox.Text = ''
+    Update-ListTexts
+}
 
-    if ($IsPlaylist) {
-        Show-Message 'This link contains several videos. Only the first one, shown below, will be downloaded.'
+function Show-VideoList {
+    param($Found)
+
+    $script:List = $Found
+    $Ui.Thumbnail.Source = $null
+    Set-Visible $Ui.ThumbnailFrame $false
+    $Ui.VideoList.ItemsSource = $null
+    $script:ListTable.Clear()
+    for ($i = 0; $i -lt $Found.Items.Count; $i++) {
+        $null = $script:ListTable.Rows.Add($true, $Found.Items[$i].Title, $Found.Items[$i].Duration, $i)
+    }
+    $Ui.VideoList.ItemsSource = $script:ListTable.DefaultView
+    $Ui.SelectAllBox.IsChecked = $true
+
+    $script:ExactFormats = @()
+    $script:Qualities = @(Get-ListQualityChoices)
+    $script:SubtitleItems = @(Get-SubtitleChoices $null '')
+    Update-ChoiceTexts
+    Update-OptionTexts
+    Set-PreferredQuality
+    Update-ListTexts
+    if ($Found.Limited) { Show-Message 'Only the first {0} videos are listed.' 'Info' @([string]$script:PlaylistLimit) }
+}
+
+function Update-ListTexts {
+    if ($script:List) {
+        $Ui.VideoTitle.Text = if ($script:List.Title) { $script:List.Title } else { Get-LocalText 'Several links' }
+        $Ui.VideoDetail.Text = Get-LocalText 'Videos: {0}' @($script:List.Items.Count)
+        $Ui.DownloadButton.Content = Get-LocalText 'Download selected ({0})' @(@($script:ListTable.Select('Selected = true')).Count)
+    } else {
+        $Ui.DownloadButton.Content = Get-LocalText 'Download'
     }
 }
 
-# ----------------------------------------------------------------- Download
+# ----------------------------------------------------------------- Options
+
+function Update-OptionTexts {
+    $language = $script:Preferences.SubtitleLanguage
+    $choices = @([pscustomobject]@{ Code = ''; Label = (Get-LocalText 'No subtitles') })
+    $choices += @(foreach ($item in $script:SubtitleItems) {
+        [pscustomobject]@{ Code = $item.Code; Label = $(if ($item.Automatic) { Get-LocalText '{0} (automatic)' @($item.Name) } else { $item.Name }) }
+    })
+    # A remembered "en" also fits a video that offers "en-GB" or "en-orig".
+    $family = ($language -split '[-,]')[0]
+    $match = @($choices | Where-Object { $_.Code -eq $language }) + @($choices | Where-Object { $_.Code -and $family -and (($_.Code -split '[-,]')[0] -eq $family) })
+    $Ui.SubtitleBox.ItemsSource = $choices
+    $Ui.SubtitleBox.SelectedItem = if ($match.Count -gt 0) { $match[0] } else { $choices[0] }
+
+    $mode = $script:Preferences.SubtitleMode
+    $modes = @(
+        [pscustomobject]@{ Code = 'embed'; Label = (Get-LocalText 'Inside the video') }
+        [pscustomobject]@{ Code = 'file'; Label = (Get-LocalText 'As a separate .srt file') }
+    )
+    $Ui.SubtitleModeBox.ItemsSource = $modes
+    $Ui.SubtitleModeBox.SelectedItem = @($modes | Where-Object { $_.Code -eq $mode })[0]
+}
+
+function Save-Options {
+    if ($Ui.SubtitleBox.SelectedItem) { $script:Preferences.SubtitleLanguage = $Ui.SubtitleBox.SelectedItem.Code }
+    if ($Ui.SubtitleModeBox.SelectedItem) { $script:Preferences.SubtitleMode = $Ui.SubtitleModeBox.SelectedItem.Code }
+    $script:Preferences.AddDetails = [bool]$Ui.DetailsBox.IsChecked
+    Save-Preferences $script:Preferences
+}
+
+# --------------------------------------------------------------- Downloads
 
 function Start-Download {
-    if (-not $script:Video -or (Get-RunningTask @('find', 'download', 'setup'))) { return }
+    if ((-not $script:Video -and -not $script:List) -or (Get-RunningTask @('find', 'setup'))) { return }
 
     $choice = $Ui.QualityBox.SelectedItem
     $exact = $Ui.FormatList.SelectedItem
-    if ($Ui.FormatExpander.IsExpanded -and $exact) {
-        $choice = [pscustomobject]@{ Selector = $exact.Selector; Extra = @() }
+    if (-not $script:List -and $Ui.FormatExpander.IsExpanded -and $exact) {
+        $choice = [pscustomobject]@{ Selector = $exact.Selector; Extra = @(); Kind = 'exact'; Container = $exact.Container; Tag = $exact.Id }
     }
-    if (-not $choice -or -not (Sync-Proxy)) { return }
+    if (-not $choice -or -not (Test-SignIn) -or -not (Sync-Proxy)) { return }
 
+    $section = $null
+    if (-not $script:List) {
+        try {
+            $section = Get-DownloadSection $Ui.PartFromBox.Text $Ui.PartToBox.Text
+        } catch {
+            $Ui.OptionsExpander.IsExpanded = $true
+            Show-Message $_.Exception.Message 'Error'
+            return
+        }
+    }
+    Save-Options
+    $options = [pscustomobject]@{
+        Subtitles    = $script:Preferences.SubtitleLanguage
+        SubtitleMode = $script:Preferences.SubtitleMode
+        AddDetails   = $script:Preferences.AddDetails
+        Section      = $section
+    }
+
+    if ($script:List) {
+        $rows = @($script:ListTable.Select('Selected = true'))
+        if ($rows.Count -eq 0) { Show-Message 'Select at least one video.' 'Error'; return }
+        foreach ($row in $rows) {
+            $entry = $script:List.Items[$row['Position']]
+            Add-QueueItem $entry.Title $entry.Url $entry.Index $choice $options $false
+        }
+    } else {
+        Add-QueueItem $Ui.VideoTitle.Text $script:VideoUrl $script:VideoIndex $choice $options ((Get-PropertyValue $script:Video '_type') -eq 'multi_video')
+    }
+
+    # Ready for the next link while this one downloads.
     Show-Message ''
-    Set-Visible $Ui.DonePanel $false
-    Start-BackgroundTask -Name 'download' `
-        -Arguments @{
-            Configuration = Get-TaskConfiguration
-            Url           = $script:VideoUrl
-            Choice        = $choice
-            AllParts      = ((Get-PropertyValue $script:Video '_type') -eq 'multi_video')
-        } `
+    $script:Video = $null
+    $script:List = $null
+    $Ui.UrlBox.Text = ''
+    Update-QueueSummary
+    Start-NextDownload
+    Update-Controls
+    $Ui.QueuePanel.BringIntoView()
+}
+
+function Add-QueueItem {
+    param([string]$Title, [string]$Url, [int]$Index, $Choice, $Options, [bool]$AllParts)
+
+    $item = [pscustomobject]@{
+        Id = $script:NextItemId; Title = $Title; Url = $Url; Index = $Index; Choice = $Choice; Options = $Options; AllParts = $AllParts
+        Directory = $script:Setup.DownloadDirectory; Status = 'waiting'; Error = ''; Note = ''; FilePath = ''; State = $null; Row = $null
+    }
+    $script:NextItemId++
+    $item.Row = $script:QueueTable.Rows.Add($item.Id, $Title, '', 0, $false, 'Collapsed', '', 'Collapsed', '', 'Collapsed')
+    $null = $script:QueueItems.Add($item)
+    Update-QueueRow $item
+}
+
+function Update-QueueRow {
+    param($Item)
+
+    $detail = ''
+    $action = ''
+    $canRemove = $true
+    $percent = -1
+    switch ($Item.Status) {
+        'waiting' { $detail = Get-LocalText 'Waiting' }
+        'running' {
+            $canRemove = $false
+            $action = 'Cancel'
+            if ($Item.State.Title) { $Item.Title = $Item.State.Title }
+            $percent = $Item.State.Percent
+            $status = if ($Item.State.Cancel) { 'Cancelling...' } else { $Item.State.Status }
+            $detail = @((Get-LocalText $status), (Get-LocalDetail $Item.State.Detail) | Where-Object { $_ }) -join '  -  '
+        }
+        'done' {
+            $action = 'Show in folder'
+            $detail = @((Get-LocalText 'Download complete'), [IO.Path]::GetFileName($Item.FilePath), (Get-LocalText $Item.Note) | Where-Object { $_ }) -join '  -  '
+        }
+        'failed' { $action = 'Retry'; $detail = Get-LocalText $Item.Error }
+        'cancelled' { $action = 'Retry'; $detail = Get-LocalText 'Cancelled' }
+    }
+    $values = @{
+        Title         = $Item.Title
+        Detail        = $detail
+        Percent       = [double][math]::Max(0, $percent)
+        Waiting       = [bool](($Item.Status -eq 'running') -and ($percent -lt 0))
+        BarVisible    = $(if ($Item.Status -eq 'running') { 'Visible' } else { 'Collapsed' })
+        Action        = $(if ($action) { Get-LocalText $action } else { '' })
+        ActionVisible = $(if ($action) { 'Visible' } else { 'Collapsed' })
+        Remove        = Get-LocalText 'Remove'
+        RemoveVisible = $(if ($canRemove) { 'Visible' } else { 'Collapsed' })
+    }
+    # Unchanged values are left alone, so the list does not flicker.
+    foreach ($name in $values.Keys) {
+        if ($Item.Row[$name] -ne $values[$name]) { $Item.Row[$name] = $values[$name] }
+    }
+}
+
+function Update-QueueSummary {
+    $done = @($script:QueueItems | Where-Object { $_.Status -eq 'done' }).Count
+    $open = @($script:QueueItems | Where-Object { @('waiting', 'running') -contains $_.Status }).Count
+    $Ui.QueueSummary.Text = Get-LocalText 'Finished: {0} of {1}' @($done, $script:QueueItems.Count)
+    Set-Visible $Ui.CancelAllButton ($open -gt 0)
+    Set-Visible $Ui.ClearQueueButton ($script:QueueItems.Count -gt $open)
+}
+
+function Start-NextDownload {
+    if ($script:CurrentItem -or -not (Test-SetupReady)) { return }
+    $item = @($script:QueueItems | Where-Object { $_.Status -eq 'waiting' } | Select-Object -First 1)
+    if ($item.Count -eq 0) { return }
+    $item = $item[0]
+
+    $configuration = Get-TaskConfiguration
+    $configuration.DownloadDirectory = $item.Directory
+    $work = $item | Select-Object Url, Index, Choice, Options, AllParts
+    $script:CurrentItem = $item
+    Start-BackgroundTask -Name 'download' -Arguments @{ Configuration = $configuration; Item = $work } `
         -Body {
-            param($Configuration, $Url, $Choice, $AllParts)
+            param($Configuration, $Item)
             Enter-ToolLock $Shared $State
-            try { Invoke-WindowDownload $Configuration $Url $Choice $AllParts $State } finally { $null = $Shared.ToolLock.Release() }
+            $private = ''
+            try {
+                $private = Enter-SignIn $Configuration $Shared
+                Invoke-WindowDownload $Configuration $Item $State
+            } finally {
+                Exit-SignIn $private $Shared
+                $null = $Shared.ToolLock.Release()
+            }
         } `
         -OnSuccess {
             param($Result, $State)
-            $script:LastFile = $State.FilePath
-            $Ui.DoneText.Text = if ($State.FilePath) { [IO.Path]::GetFileName($State.FilePath) } else { Get-LocalText 'Saved in {0}' @($script:Setup.DownloadDirectory) }
-            Set-Visible $Ui.DonePanel $true
-            $Ui.DonePanel.BringIntoView()
+            $script:CurrentItem.FilePath = $State.FilePath
+            $script:CurrentItem.Note = $State.Note
+            Complete-QueueItem 'done'
         } `
         -OnFailure {
             param($Message, $State)
-            if ($State.Cancel) {
-                Show-Message 'The download was cancelled. Download the same video again to continue where it stopped.'
-            } else {
-                Show-Message $Message 'Error'
-            }
+            $script:CurrentItem.Error = $Message
+            Complete-QueueItem $(if ($State.Cancel) { 'cancelled' } else { 'failed' })
         }
-    $Ui.ProgressPanel.BringIntoView()
+    $item.State = (Get-RunningTask @('download')).State
+    $item.Status = 'running'
+    Update-QueueRow $item
+    Update-QueueSummary
+}
+
+function Complete-QueueItem {
+    param([string]$Status)
+
+    $item = $script:CurrentItem
+    if ($item.State.Title) { $item.Title = $item.State.Title }
+    $item.Status = $Status
+    $script:CurrentItem = $null
+    Update-QueueRow $item
+    Update-QueueSummary
 }
 
 function Stop-Download {
@@ -721,6 +1064,46 @@ function Stop-Download {
     Stop-ProcessTree $task.State.ProcessId
 }
 
+function Stop-AllDownloads {
+    foreach ($item in @($script:QueueItems | Where-Object { $_.Status -eq 'waiting' })) {
+        $item.Status = 'cancelled'
+        Update-QueueRow $item
+    }
+    Stop-Download
+    Update-QueueSummary
+}
+
+function Remove-QueueItem {
+    param($Item)
+
+    $script:QueueItems.Remove($Item)
+    $script:QueueTable.Rows.Remove($Item.Row)
+}
+
+function Invoke-QueueButton {
+    param([int]$Id, [string]$Button)
+
+    $item = @($script:QueueItems | Where-Object { $_.Id -eq $Id })
+    if ($item.Count -eq 0) { return }
+    $item = $item[0]
+    if ($Button -eq 'remove') {
+        if ($item.Status -ne 'running') { Remove-QueueItem $item }
+    } elseif ($item.Status -eq 'running') {
+        Stop-Download
+    } elseif ($item.Status -eq 'done') {
+        if (Test-Path -LiteralPath $item.FilePath) {
+            Start-Process explorer.exe -ArgumentList ('/select,"' + $item.FilePath + '"')
+        } else {
+            Start-Process explorer.exe -ArgumentList ('"' + $item.Directory + '"')
+        }
+    } elseif (@('failed', 'cancelled') -contains $item.Status) {
+        $item.Status = 'waiting'
+        Update-QueueRow $item
+        Start-NextDownload
+    }
+    Update-QueueSummary
+    Update-Controls
+}
 function Select-Folder {
     param([string]$Description, [string]$Start)
 
@@ -737,9 +1120,12 @@ function Select-Folder {
 
 # ------------------------------------------------------------------- Events
 
-$script:StaticTexts = @(Get-StaticTexts $script:Window | Where-Object { $_.Element -ne $script:Window })
+# The download button's text depends on what was found.
+$script:StaticTexts = @(Get-StaticTexts $script:Window | Where-Object { ($_.Element -ne $script:Window) -and ($_.Element -ne $Ui.DownloadButton) })
 $script:StaticTexts += @($Ui.FormatList.View.Columns | ForEach-Object { [pscustomobject]@{ Element = $_; Property = 'Header'; Text = [string]$_.Header } })
 
+$Ui.DetailsBox.IsChecked = $script:Preferences.AddDetails
+$Ui.QueueList.ItemsSource = $script:QueueTable.DefaultView
 $Ui.ProxyTypeBox.ItemsSource = @('HTTP', 'SOCKS5')
 $Ui.ProxyTypeBox.SelectedItem = $script:Preferences.ProxyType.ToUpperInvariant()
 $Ui.ProxyAddressBox.Text = $script:Preferences.ProxyAddress
@@ -773,7 +1159,7 @@ $Ui.AutoUpdateBox.Add_Click({
 })
 $Ui.UpdateButton.Add_Click({ Start-ToolUpdate })
 $Ui.FindButton.Add_Click({ Start-FindVideo })
-$Ui.UrlBox.Add_KeyDown({
+$Ui.UrlBox.Add_PreviewKeyDown({
     param($Source, $EventInfo)
     if ($EventInfo.Key -eq 'Return') { $EventInfo.Handled = $true; Start-FindVideo }
 })
@@ -787,20 +1173,52 @@ $Ui.PasteButton.Add_Click({
     }
 })
 $Ui.DownloadButton.Add_Click({ Start-Download })
-$Ui.CancelButton.Add_Click({ Stop-Download })
+$Ui.PlaylistButton.Add_Click({
+    $link = Get-PlaylistLink $script:VideoUrl
+    if (-not $link) { return }
+    $Ui.UrlBox.Text = $link
+    Start-FindVideo
+})
+$Ui.SelectAllBox.Add_Click({
+    foreach ($row in $script:ListTable.Rows) { $row['Selected'] = [bool]$Ui.SelectAllBox.IsChecked }
+    Update-ListTexts
+})
+$Ui.VideoList.AddHandler([Windows.Controls.Primitives.ButtonBase]::ClickEvent, [Windows.RoutedEventHandler] {
+    Update-ListTexts
+    $Ui.SelectAllBox.IsChecked = (@($script:ListTable.Select('Selected = false')).Count -eq 0)
+})
+$Ui.QueueList.AddHandler([Windows.Controls.Primitives.ButtonBase]::ClickEvent, [Windows.RoutedEventHandler] {
+    param($Source, $EventInfo)
+    $button = $EventInfo.OriginalSource
+    if (($button -is [Windows.Controls.Button]) -and $button.Tag) { Invoke-QueueButton $button.DataContext['Id'] $button.Tag }
+})
+$Ui.CancelAllButton.Add_Click({ Stop-AllDownloads })
+$Ui.ClearQueueButton.Add_Click({
+    foreach ($item in @($script:QueueItems | Where-Object { @('waiting', 'running') -notcontains $_.Status })) { Remove-QueueItem $item }
+    Update-QueueSummary
+    Update-Controls
+})
+$Ui.SignInBox.Add_SelectionChanged({
+    if (-not $Ui.SignInBox.SelectedItem) { return }
+    $script:Preferences.SignIn = $Ui.SignInBox.SelectedItem.Code
+    Set-Visible $Ui.CookiePanel ($script:Preferences.SignIn -eq 'file')
+    Save-Preferences $script:Preferences
+})
+$Ui.CookieButton.Add_Click({
+    $dialog = New-Object Microsoft.Win32.OpenFileDialog
+    $dialog.Filter = 'cookies.txt|*.txt'
+    if ($dialog.ShowDialog($script:Window)) {
+        $script:Preferences.CookieFile = $dialog.FileName
+        Save-Preferences $script:Preferences
+        Update-SignInTexts
+    }
+})
 $Ui.FolderButton.Add_Click({
     $folder = Select-Folder (Get-LocalText 'Choose where to save your videos') $script:Setup.DownloadDirectory
     if ($folder) {
         $script:Setup.DownloadDirectory = $folder
         Save-Setup
         Update-Controls
-    }
-})
-$Ui.ShowFileButton.Add_Click({
-    if ($script:LastFile -and (Test-Path -LiteralPath $script:LastFile)) {
-        Start-Process explorer.exe -ArgumentList ('/select,"' + $script:LastFile + '"')
-    } else {
-        Start-Process explorer.exe -ArgumentList ('"' + $script:Setup.DownloadDirectory + '"')
     }
 })
 $Ui.InstallButton.Add_Click({
@@ -827,7 +1245,7 @@ $script:Window.Add_Closing({
     if (Get-RunningTask @('download')) {
         $answer = [Windows.MessageBox]::Show($script:Window, (Get-LocalText 'A download is still running. Stop it and close the app?'), 'Easy Video Downloader', 'YesNo', 'Question')
         if ($answer -ne 'Yes') { $EventInfo.Cancel = $true; return }
-        Stop-Download
+        Stop-AllDownloads
     }
 })
 $script:Window.Dispatcher.Add_UnhandledException({
@@ -849,6 +1267,10 @@ $script:Window.Add_Loaded({
 if (-not $skipWindow) {
     $null = $script:Window.ShowDialog()
     $script:Timer.Stop()
+    # Copies of a cookies file must not be left behind.
+    $end = [datetime]::UtcNow.AddSeconds(5)
+    while ($script:Shared.PrivateFolders.Count -and ([datetime]::UtcNow -lt $end)) { Start-Sleep -Milliseconds 100 }
+    foreach ($folder in @($script:Shared.PrivateFolders)) { Remove-AppTempDirectoryQuietly $folder }
     # Ends any background check that is still waiting on the network.
     [Environment]::Exit(0)
 }

@@ -574,6 +574,13 @@ function Get-ProxyArguments {
     return @()
 }
 
+function Get-SignInArguments {
+    param([Parameter(Mandatory = $true)]$Configuration)
+
+    # Set by the window when the user chose to use an account.
+    return @(Get-PropertyValue $Configuration 'SignInArguments' | Where-Object { $_ })
+}
+
 function Install-Tools {
     $defaultDirectory = Join-Path $script:ConfigDirectory 'tools'
     Write-Host ''
@@ -796,6 +803,7 @@ function Invoke-YtDlpInformation {
     )
     $arguments += $PlaylistArguments
     $arguments += @(Get-ProxyArguments $Configuration)
+    $arguments += @(Get-SignInArguments $Configuration)
     $arguments += @(Get-JavaScriptRuntimeArguments $Configuration)
     $arguments += @('--', $Url)
 
@@ -1111,13 +1119,17 @@ function Get-DownloadArguments {
         [Parameter(Mandatory = $true)]$Configuration,
         [Parameter(Mandatory = $true)][string]$Url,
         [Parameter(Mandatory = $true)]$FormatChoice,
-        [switch]$AllParts
+        [switch]$AllParts,
+
+        # Which video to take from a page or playlist with several.
+        [int]$Index = 1,
+        [string]$NameSuffix = ''
     )
 
     $ffmpegDirectory = Remove-TrailingSeparator (Split-Path -Parent $Configuration.FfmpegPath)
     # Settings saved by older versions may still end with a backslash.
     $downloadDirectory = Remove-TrailingSeparator $Configuration.DownloadDirectory
-    $outputTemplate = '%(title).180B [%(id)s].%(ext)s'
+    $outputTemplate = '%(title).180B [%(id)s]' + $NameSuffix + '.%(ext)s'
     $arguments = @(Get-UserConfigurationArguments $Configuration)
     $arguments += @(
         '--no-playlist',
@@ -1128,9 +1140,10 @@ function Get-DownloadArguments {
         '--format', $FormatChoice.Selector
     )
     $arguments += @(Get-ProxyArguments $Configuration)
+    $arguments += @(Get-SignInArguments $Configuration)
     if (-not $AllParts) {
         # Guarantees that a playlist link never downloads more than one video.
-        $arguments += @('--playlist-items', '1')
+        $arguments += @('--playlist-items', [string]$Index)
     }
     $arguments += @(Get-JavaScriptRuntimeArguments $Configuration)
     $arguments += @('--', $Url)

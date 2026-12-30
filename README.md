@@ -10,7 +10,13 @@ Paste a video link, pick a quality, and select **Download**. The app installs th
 
 - A normal window: paste a link, see the video, choose a quality, download
 - Simple choices such as **1080p MP4** and **Audio only (MP3)**, with exact formats for those who want them
-- Progress, speed and time left, with a Cancel button
+- Playlists, channels and several links at once, in a download queue
+- Subtitles, inside the video or as a separate file
+- Title, artist and cover picture added to the file
+- Only a part of a video, if that is all you need
+- MP3, M4A, Opus, FLAC and WAV audio
+- Optional sign-in for videos that need your account
+- Progress, speed and time left, with Cancel and Retry for each download
 - Keeps yt-dlp, Deno and FFmpeg up to date automatically
 - Available in English, Simplified Chinese, Spanish, Russian and French
 - Works with HTTP and SOCKS5 proxies
@@ -71,9 +77,33 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\EasyVideoDownloader.ps
 2. The first time, select **Install automatically**, or **I already have them...** to choose the folder that contains your own copies of yt-dlp, FFmpeg and Deno.
 3. Copy a video link and select **Paste**, or type the link and select **Find video**.
 4. Choose a quality. MP4 plays almost anywhere. **Best quality** can be sharper, but may produce an MKV or WebM file.
-5. Select **Download**. When it finishes, **Show in folder** opens the file's location.
+5. Select **Download**. The video moves to the **Downloads** list, and you can look up the next one right away. When it finishes, **Show in folder** opens the file's location.
 
-A cancelled download leaves a `.part` file. Download the same video again to continue it.
+Downloads run one after another. A cancelled download leaves a `.part` file; select **Retry** to continue it. The list is not kept when you close the app.
+
+Where a video comes in several sizes, the file name includes the size, so two qualities of the same video do not overwrite each other.
+
+### Playlists and several links
+
+- **A playlist or channel link** lists its videos, up to 500 (for a channel, up to 500 in total). Clear the ones you do not want, then select **Download selected**.
+- **A video opened from a playlist** shows only that video. Select **Show the whole playlist** to list the rest.
+- **Several links** can be pasted together, separated by spaces or on separate lines. If one of them is a playlist, only its first video is downloaded.
+
+### More options
+
+- **Subtitles** lists the languages a video offers. Those marked *automatic* are created by the site and can contain mistakes. For playlists, choose a language; videos without it are saved without subtitles.
+- **Save subtitles** puts them inside the video, where the player can turn them on, or in a separate `.srt` file.
+- **Add title, artist and cover picture** is on by default. With **Best quality**, this and subtitles inside the video produce an MKV file, because WebM cannot hold them. WAV files cannot hold a cover, and exact formats get only the title and artist.
+- **Only download a part** takes times such as `1:30` and `1:02:03`. Leave one empty for the beginning or the end. The part may start a few seconds early.
+
+### Account sign-in
+
+Some videos need an account: age-restricted, members-only or private ones you have access to. Open **Account sign-in** and choose where your sign-in comes from:
+
+- **Firefox:** sign in to the site in Firefox first.
+- **Cookies file:** a `cookies.txt` file in Netscape format, exported from your browser. The app works with a temporary copy, which it deletes afterwards. Treat this file like a password, because anyone who has it can use your account.
+
+Chrome and Edge protect their cookies on Windows, so they are not offered. Sign-in is off by default. It gives yt-dlp access to your signed-in sessions, and sites may restrict accounts that download a lot, so turn it on only when you need it. DRM-protected video, such as Netflix, does not work even with an account.
 
 ### Languages
 
@@ -205,11 +235,11 @@ The selected paths are stored in:
 %LOCALAPPDATA%\EasyVideoDownloader\settings.json
 ```
 
-The file contains only local program and download-directory paths. It does not contain passwords, browser cookies, or website credentials.
+The file contains only local program and download-directory paths. It does not contain passwords, browser cookies, or website credentials. If you use a cookies file, the window remembers where it is, not what is in it.
 
 If a saved executable is moved or removed, the app detects the problem and starts setup again.
 
-The window keeps its language, its network settings, its automatic-update choice and the time of the last check in `gui-settings.json` in the same folder.
+The window keeps its language, its network, sign-in and download options, its automatic-update choice and the time of the last check in `gui-settings.json` in the same folder.
 
 ## Updating
 
@@ -248,7 +278,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\EasyVideoDownloader.ps
 - Confirm that the complete URL opens in a normal browser.
 - Confirm that the computer is connected to the internet.
 - Enter `U` to update yt-dlp.
-- The current app does not collect browser cookies or account credentials, so login-only, paid, age-restricted, or otherwise protected media may not work.
+- Login-only, paid or age-restricted videos need [Account sign-in](#account-sign-in), which only the window has.
 - Website changes can temporarily break yt-dlp support until yt-dlp is updated.
 
 ### "No supported JavaScript runtime could be found"
@@ -265,10 +295,11 @@ Automatic setup retrieves the executables over HTTPS from the sources listed abo
 
 ## Current limitations
 
-- The app downloads one video at a time. For a playlist or channel link, it offers to download only the first video.
+- Videos are downloaded one after another, not at the same time. The terminal version has no queue; for a playlist or channel link, it offers only the first video.
+- Live streams can be downloaded only after they have ended.
 - When the app has its own Deno, personal yt-dlp configuration files are ignored, so options set there, such as a proxy or cookies, do not apply. Without Deno they are still read, because they may set another JavaScript runtime.
 - The app is not a signed program, so Windows may ask for confirmation the first time you open a downloaded copy.
-- Browser-cookie and account-login workflows are not currently included.
+- The terminal version has no account sign-in, subtitles or other extra options.
 - Available formats, codecs, and estimated sizes depend entirely on information supplied by the source website.
 - DRM-protected media is not supported.
 
