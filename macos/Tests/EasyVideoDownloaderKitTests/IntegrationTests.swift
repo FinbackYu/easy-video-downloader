@@ -203,6 +203,109 @@ final class IntegrationTests: XCTestCase {
         XCTAssertTrue(leftovers.isEmpty, "Orphan child processes still running: \(leftovers)")
     }
 
+    func testSystemProxyPropagatesToFFmpegPull() async throws {
+        try await requireIntegration()
+        let sys = SystemProxyResolver.liveSettings()
+        let httpOn = (sys["HTTPEnable"] as? NSNumber)?.intValue == 1
+        let httpsOn = (sys["HTTPSEnable"] as? NSNumber)?.intValue == 1
+        let socksOn = (sys["SOCKSEnable"] as? NSNumber)?.intValue == 1
+        guard httpOn || httpsOn || socksOn else {
+            throw XCTSkip("System proxy is not enabled on this Mac; skipping system-proxy FFmpeg test.")
+        }
+
+        let paths = AppPaths(rootDirectory: AppPaths.defaultRootDirectory())
+        let manager = ToolManager(paths: paths)
+        let snapshot = await manager.detectTools(savedSettings: AppSettings())
+        guard snapshot.isReady else {
+            throw XCTSkip("Local yt-dlp/FFmpeg/Deno not all present; run testFullAutoInstall first.")
+        }
+
+        let videoURL = "https://www.youtube.com/watch?v=jNQXAC9IVRw"
+        let resolvedProxy = await ProxyConfig.system.resolved(for: URL(string: videoURL))
+        XCTAssertEqual(resolvedProxy.ytDlpProxyArguments().first, "--proxy")
+        XCTAssertEqual(resolvedProxy.ytDlpProxyArguments().count, 2)
+        XCTAssertFalse((resolvedProxy.ytDlpProxyArguments().last ?? "").isEmpty)
+
+        var infoArgs = [
+            "--ignore-config", "--skip-download", "--no-warnings", "--encoding", "utf-8",
+            "--no-playlist", "--dump-single-json",
+        ] + resolvedProxy.ytDlpProxyArguments()
+        if !snapshot.denoPath.isEmpty {
+            infoArgs += ["--js-runtimes", "deno:\(snapshot.denoPath)"]
+        }
+        infoArgs += ["--", videoURL]
+
+        let ytResult = try await ProcessRunner.run(
+            executableURL: URL(fileURLWithPath: snapshot.ytDlpPath),
+            arguments: infoArgs,
+            environment: resolvedProxy.childEnvironment(),
+            timeout: 150
+        )
+        guard ytResult.exitCode == 0 else {
+            XCTFail("yt-dlp metadata failed under .system: \(ytResult.stderr)")
+            return
+        }
+        let json = try JSONSerialization.jsonObject(with: Data(ytResult.stdout.utf8)) as? [String: Any]
+        let formats = (json?["formats"] as? [[String: Any]]) ?? []
+        let streamURL = try XCTUnwrap(formats.first(where: {
+            let proto = ($0["protocol"] as? String ?? "").lowercased()
+            let vcodec = $0["vcodec"] as? String ?? "none"
+            return proto.contains("m3u8") && vcodec != "none" && ($0["url"] as? String)?.isEmpty == false
+        })?["url"] as? String)
+
+        let ffmpegResult = try await ProcessRunner.run(
+            executableURL: URL(fileURLWithPath: snapshot.ffmpegPath),
+            arguments: ["-hide_banner", "-loglevel", "error", "-t", "1", "-i", streamURL, "-f", "null", "-"],
+            environment: resolvedProxy.childEnvironment(base: ["PATH": "/usr/bin:/bin"]),
+            timeout: 90
+        )
+        XCTAssertEqual(ffmpegResult.exitCode, 0, "FFmpeg pull under .system env failed: \(ffmpegResult.stderr)")
+    }
+
+    func testDirectModeDownloadWorksWithPoisonedShellProxyEnv() async throws {
+        try await requireIntegration()
+        let poisonedKeys = ["https_proxy", "http_proxy", "HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "all_proxy"]
+        var savedEnv: [String: String?] = [:]
+        for key in poisonedKeys {
+            savedEnv[key] = ProcessInfo.processInfo.environment[key]
+            setenv(key, "http://127.0.0.1:1", 1)
+        }
+        defer {
+            for (key, value) in savedEnv {
+                if let value { setenv(key, value, 1) } else { unsetenv(key) }
+            }
+        }
+
+        let root = try makeIsolatedRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let paths = AppPaths(rootDirectory: AppPaths.defaultRootDirectory())
+        let manager = ToolManager(paths: paths)
+        let detected = await manager.detectTools(savedSettings: AppSettings(proxyMode: .direct))
+        XCTAssertFalse(detected.ffmpegPath.isEmpty, "Need an existing FFmpeg for download configuration")
+
+        XCTAssertNil(ProxyConfig.direct.childEnvironment(base: ProcessInfo.processInfo.environment)["https_proxy"])
+        let cfg = ToolConfiguration(
+            ytDlpPath: detected.ytDlpPath,
+            ffmpegPath: detected.ffmpegPath,
+            ffprobePath: detected.ffprobePath,
+            denoPath: detected.denoPath,
+            downloadDirectory: root.path,
+            proxy: .direct
+        )
+        let file = try await DownloadService().download(
+            configuration: cfg,
+            url: "https://interactive-examples.mdn.mozilla.net/media/cc0-videos/flower.mp4",
+            selector: "best",
+            extraArgs: [],
+            allParts: false,
+            session: DownloadSession(),
+            onProgress: { _ in }
+        )
+        XCTAssertTrue(FileManager.default.fileExists(atPath: file))
+        let size = (try? FileManager.default.attributesOfItem(atPath: file)[.size] as? Int) ?? 0
+        XCTAssertGreaterThan(size, 50_000)
+    }
+
     private func runFFprobe(configuration: ToolConfiguration, file: String, args: [String]) async throws -> String {
         let candidates = [
             URL(fileURLWithPath: configuration.ffmpegDirectory).appendingPathComponent("ffprobe").path,

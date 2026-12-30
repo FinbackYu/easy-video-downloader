@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 public actor ToolManager {
@@ -21,6 +22,7 @@ public actor ToolManager {
     // MARK: - Detection
 
     public func detectTools(savedSettings: AppSettings) async -> ToolSetupSnapshot {
+        recoverInterruptedInstallations()
         let searchDirs = standardSearchDirectories()
         let proxy = savedSettings.proxyConfig
 
@@ -28,21 +30,7 @@ public actor ToolManager {
         let ytFound = await firstValid(kind: .ytDlp, urls: ytCandidates, proxy: proxy)
 
         let ffCandidates = fileCandidates(savedSettings.ffmpegPath, extra: [paths.toolsDirectory.appendingPathComponent("ffmpeg")]) + searchDirs.map { $0.appendingPathComponent("ffmpeg") }
-        let ffFound = await firstValid(kind: .ffmpeg, urls: ffCandidates, proxy: proxy)
-
-        var probeCandidates: [URL] = []
-        if !savedSettings.ffprobePath.isEmpty {
-            probeCandidates.append(URL(fileURLWithPath: savedSettings.ffprobePath))
-        }
-        if let ffFound {
-            let beside = ffFound.url.deletingLastPathComponent().appendingPathComponent("ffprobe")
-            let resolvedBeside = ffFound.url.resolvingSymlinksInPath().deletingLastPathComponent().appendingPathComponent("ffprobe")
-            probeCandidates.append(beside)
-            probeCandidates.append(resolvedBeside)
-        }
-        probeCandidates.append(paths.toolsDirectory.appendingPathComponent("ffprobe"))
-        probeCandidates += searchDirs.map { $0.appendingPathComponent("ffprobe") }
-        let probeFound = await firstValidExecutable(fileURL: probeCandidates, name: "ffprobe", proxy: proxy)
+        let pair = await firstValidFFmpegPair(urls: ffCandidates, proxy: proxy)
 
         var denoCandidates = fileCandidates(savedSettings.denoPath, extra: [paths.toolsDirectory.appendingPathComponent("deno")])
         if let ytFound {
@@ -58,10 +46,11 @@ public actor ToolManager {
         denoCandidates += searchDirs.map { $0.appendingPathComponent("deno") }
         let denoFound = await firstValid(kind: .deno, urls: denoCandidates, proxy: proxy)
 
-        return makeSnapshot(yt: ytFound, ffmpeg: ffFound, ffprobeURL: probeFound?.url, deno: denoFound)
+        return makeSnapshot(yt: ytFound, ffmpeg: pair?.ffmpeg, ffprobeURL: pair?.ffprobeURL, deno: denoFound)
     }
 
     public func findTools(in directory: URL, current: ToolSetupSnapshot, proxy: ProxyConfig) async -> ToolSetupSnapshot {
+        recoverInterruptedInstallations()
         let foundFiles = recursivelyLocateToolBinaries(in: directory)
         let proxyEnv = proxy
 
@@ -73,10 +62,6 @@ public actor ToolManager {
         if let found = await firstMatchingBinary(named: "ffmpeg", in: foundFiles, proxy: proxyEnv) {
             ffCandidate = found.url.path
         }
-        var probeCandidate = current.ffprobePath
-        if let found = await firstExecutablePath(named: "ffprobe", in: foundFiles) {
-            probeCandidate = found
-        }
         var denoCandidate = current.denoPath
         if let found = await firstMatchingBinary(named: "deno", in: foundFiles, proxy: proxyEnv) {
             denoCandidate = found.url.path
@@ -84,10 +69,10 @@ public actor ToolManager {
 
         let fallbackDirs = standardSearchDirectories()
         let yt = await firstValid(kind: .ytDlp, urls: fileCandidates(ytCandidate, extra: fallbackDirs.map { $0.appendingPathComponent("yt-dlp") }), proxy: proxy)
-        let ff = await firstValid(kind: .ffmpeg, urls: fileCandidates(ffCandidate, extra: fallbackDirs.map { $0.appendingPathComponent("ffmpeg") }), proxy: proxy)
+        let ffExtra = [paths.toolsDirectory.appendingPathComponent("ffmpeg")] + fallbackDirs.map { $0.appendingPathComponent("ffmpeg") }
+        let pair = await firstValidFFmpegPair(urls: fileCandidates(ffCandidate, extra: ffExtra), proxy: proxy)
         let deno = await firstValid(kind: .deno, urls: fileCandidates(denoCandidate, extra: fallbackDirs.map { $0.appendingPathComponent("deno") }), proxy: proxy)
-        let probe = await firstValidExecutable(fileURL: fileCandidates(probeCandidate, extra: fallbackDirs.map { $0.appendingPathComponent("ffprobe") }), name: "ffprobe", proxy: proxy)
-        return makeSnapshot(yt: yt, ffmpeg: ff, ffprobeURL: probe?.url, deno: deno)
+        return makeSnapshot(yt: yt, ffmpeg: pair?.ffmpeg, ffprobeURL: pair?.ffprobeURL, deno: deno)
     }
 
     // MARK: - Install missing
@@ -96,12 +81,13 @@ public actor ToolManager {
         guard !isMutatingTools else { throw ToolError.toolsBusy }
         isMutatingTools = true
         defer { isMutatingTools = false }
+        recoverInterruptedInstallations()
 
         try FileManager.default.createDirectory(at: paths.toolsDirectory, withIntermediateDirectories: true)
         if current.ytDlpPath.isEmpty {
             _ = try await installYTDlp(proxy: proxy, progress: progress)
         }
-        if current.ffmpegPath.isEmpty {
+        if current.ffmpegPath.isEmpty || current.ffprobePath.isEmpty {
             _ = try await installFFmpegPair(proxy: proxy, progress: progress)
         }
         if current.denoPath.isEmpty {
@@ -117,6 +103,7 @@ public actor ToolManager {
         }
         isMutatingTools = true
         defer { isMutatingTools = false }
+        recoverInterruptedInstallations()
 
         let ytResult = await updateYTDlp(current: current, proxy: proxy, progress: progress)
         let denoResult = await updateDeno(current: current, proxy: proxy, progress: progress)
@@ -399,7 +386,7 @@ public actor ToolManager {
             throw ToolError.verificationFailed("FFmpeg", "下载后的程序无法运行")
         }
         let encoders = try await ProcessRunner.run(executableURL: ffmpegBin, arguments: ["-hide_banner", "-encoders"], environment: proxy.childEnvironment(), timeout: 30)
-        guard encoders.exitCode == 0, encoders.stdout.contains("libmp3lame") else {
+        guard encoders.exitCode == 0, Self.hasEncoder(encoders.stdout, named: "libmp3lame") else {
             throw ToolError.verificationFailed("FFmpeg", "该构建缺少 MP3 编码器 libmp3lame")
         }
         return (ffmpegBin, ffprobeBin)
@@ -407,58 +394,120 @@ public actor ToolManager {
 
     // MARK: - Replacement with rollback
 
-    private func replaceSingleBinary(from staged: URL, to target: URL, kind: ToolKind, proxy: ProxyConfig) async throws {
-        try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+    func replaceSingleBinary(from staged: URL, to target: URL, kind: ToolKind, proxy: ProxyConfig) async throws {
+        let directory = target.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let staging = try stageInSameDirectory(from: staged, targetDirectory: directory, name: target.lastPathComponent)
+        defer { try? FileManager.default.removeItem(at: staging) }
+
+        guard await probe(kind: kind, url: staging, proxy: proxy) != nil else {
+            throw ToolError.verificationFailed(kind.displayName, "新版本无法运行，已保留原有文件")
+        }
+
         let backup = target.appendingPathExtension("old")
         try? FileManager.default.removeItem(at: backup)
-        let hadExisting = FileManager.default.fileExists(atPath: target.path)
-        if hadExisting { try FileManager.default.moveItem(at: target, to: backup) }
+        if FileManager.default.fileExists(atPath: target.path) {
+            try FileManager.default.copyItem(at: target, to: backup)
+        }
+
         do {
-            try moveOrCopy(from: staged, to: target)
-            try makeExecutable(target)
-            guard await self.probe(kind: kind, url: target, proxy: proxy) != nil else {
-                throw ToolError.verificationFailed(kind.displayName, "替换后无法运行")
-            }
-            try? FileManager.default.removeItem(at: backup)
+            try atomicRename(from: staging, to: target)
         } catch {
-            try? FileManager.default.removeItem(at: target)
-            if hadExisting { try? FileManager.default.moveItem(at: backup, to: target) }
             throw error
         }
+        try? FileManager.default.removeItem(at: backup)
     }
 
     private func replaceVerifiedStagedFile(staged: URL, target: URL, kind: ToolKind, proxy: ProxyConfig) async throws {
         try await replaceSingleBinary(from: staged, to: target, kind: kind, proxy: proxy)
     }
 
-    private func replaceFFmpegPair(stagedFFmpeg: URL, stagedFFprobe: URL, proxy: ProxyConfig) async throws {
-        let ffTarget = paths.toolsDirectory.appendingPathComponent("ffmpeg")
-        let probeTarget = paths.toolsDirectory.appendingPathComponent("ffprobe")
+    func replaceFFmpegPair(stagedFFmpeg: URL, stagedFFprobe: URL, proxy: ProxyConfig) async throws {
+        let directory = paths.toolsDirectory
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let ffTarget = directory.appendingPathComponent("ffmpeg")
+        let probeTarget = directory.appendingPathComponent("ffprobe")
         let ffBackup = ffTarget.appendingPathExtension("old")
         let probeBackup = probeTarget.appendingPathExtension("old")
-        for url in [ffBackup, probeBackup] { try? FileManager.default.removeItem(at: url) }
 
+        let ffStaging = try stageInSameDirectory(from: stagedFFmpeg, targetDirectory: directory, name: "ffmpeg")
+        defer { try? FileManager.default.removeItem(at: ffStaging) }
+        let probeStaging = try stageInSameDirectory(from: stagedFFprobe, targetDirectory: directory, name: "ffprobe")
+        defer { try? FileManager.default.removeItem(at: probeStaging) }
+
+        guard await probe(kind: .ffmpeg, url: ffStaging, proxy: proxy) != nil,
+              await probeFFprobe(url: probeStaging, proxy: proxy) != nil else {
+            throw ToolError.verificationFailed("FFmpeg", "新版本无法完整运行（需要 ffmpeg、ffprobe 与 libmp3lame），已保留原有文件")
+        }
+
+        for url in [ffBackup, probeBackup] { try? FileManager.default.removeItem(at: url) }
         let hadFF = FileManager.default.fileExists(atPath: ffTarget.path)
         let hadProbe = FileManager.default.fileExists(atPath: probeTarget.path)
+        if hadFF { try FileManager.default.copyItem(at: ffTarget, to: ffBackup) }
+        if hadProbe { do { try FileManager.default.copyItem(at: probeTarget, to: probeBackup) } catch { try? FileManager.default.removeItem(at: ffBackup); throw error } }
+
         do {
-            if hadFF { try FileManager.default.moveItem(at: ffTarget, to: ffBackup) }
-            if hadProbe { try FileManager.default.moveItem(at: probeTarget, to: probeBackup) }
-            try moveOrCopy(from: stagedFFmpeg, to: ffTarget)
-            try moveOrCopy(from: stagedFFprobe, to: probeTarget)
-            try makeExecutable(ffTarget)
-            try makeExecutable(probeTarget)
-            guard await self.probe(kind: .ffmpeg, url: ffTarget, proxy: proxy) != nil,
-                  await isExecutableWorking(probeTarget, proxy: proxy) else {
-                throw ToolError.verificationFailed("FFmpeg", "替换后无法运行")
-            }
-            try? FileManager.default.removeItem(at: ffBackup)
-            try? FileManager.default.removeItem(at: probeBackup)
+            try atomicRename(from: ffStaging, to: ffTarget)
+            try atomicRename(from: probeStaging, to: probeTarget)
         } catch {
-            try? FileManager.default.removeItem(at: ffTarget)
-            try? FileManager.default.removeItem(at: probeTarget)
-            if hadFF, FileManager.default.fileExists(atPath: ffBackup.path) { try? FileManager.default.moveItem(at: ffBackup, to: ffTarget) }
-            if hadProbe, FileManager.default.fileExists(atPath: probeBackup.path) { try? FileManager.default.moveItem(at: probeBackup, to: probeTarget) }
+            if hadFF, FileManager.default.fileExists(atPath: ffBackup.path) { try? restoreFromBackup(backup: ffBackup, target: ffTarget) }
+            if hadProbe, FileManager.default.fileExists(atPath: probeBackup.path) { try? restoreFromBackup(backup: probeBackup, target: probeTarget) }
             throw error
+        }
+        try? FileManager.default.removeItem(at: ffBackup)
+        try? FileManager.default.removeItem(at: probeBackup)
+    }
+
+    private func stageInSameDirectory(from source: URL, targetDirectory: URL, name: String) throws -> URL {
+        let staging = targetDirectory.appendingPathComponent(".\(name).staging-\(UUID().uuidString)")
+        do {
+            try FileManager.default.copyItem(at: source, to: staging)
+            try makeExecutable(staging)
+            return staging
+        } catch {
+            try? FileManager.default.removeItem(at: staging)
+            throw error
+        }
+    }
+
+    private func atomicRename(from source: URL, to target: URL) throws {
+        if Darwin.rename(source.path, target.path) != 0 {
+            let code = errno
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(code), userInfo: [
+                NSLocalizedDescriptionKey: "替换 \(target.lastPathComponent) 失败：\(String(cString: strerror(code)))",
+            ])
+        }
+    }
+
+    private func restoreFromBackup(backup: URL, target: URL) throws {
+        if Darwin.rename(backup.path, target.path) != 0 {
+            try FileManager.default.moveItem(at: backup, to: target)
+        }
+        try makeExecutable(target)
+    }
+
+    func recoverInterruptedInstallations() {
+        let fm = FileManager.default
+        let directory = paths.toolsDirectory
+        guard let entries = try? fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.contentModificationDateKey], options: []) else { return }
+
+        for name in ["yt-dlp", "deno", "ffmpeg", "ffprobe"] {
+            let target = directory.appendingPathComponent(name)
+            let backup = target.appendingPathExtension("old")
+            let targetExists = fm.fileExists(atPath: target.path)
+            let backupExists = fm.fileExists(atPath: backup.path)
+            if !targetExists, backupExists {
+                try? restoreFromBackup(backup: backup, target: target)
+            } else if targetExists, backupExists {
+                try? fm.removeItem(at: backup)
+            }
+        }
+
+        let now = Date()
+        for url in entries where url.lastPathComponent.contains(".staging-") {
+            let modified = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+            if let date = modified, now.timeIntervalSince(date) < 600 { continue }
+            try? fm.removeItem(at: url)
         }
     }
 
@@ -496,7 +545,16 @@ public actor ToolManager {
             guard let range = banner.range(of: #"ffmpeg version ([^\s]+)"#, options: .regularExpression) else { return nil }
             let matched = String(banner[range])
             let version = String(matched.dropFirst("ffmpeg version ".count))
-            return version.isEmpty ? nil : (url.standardizedFileURL, version)
+            guard !version.isEmpty else { return nil }
+            guard let encoders = try? await ProcessRunner.run(
+                executableURL: url,
+                arguments: ["-hide_banner", "-encoders"],
+                environment: proxy.childEnvironment(),
+                timeout: 15
+            ), encoders.exitCode == 0, Self.hasEncoder(encoders.stdout, named: "libmp3lame") else {
+                return nil
+            }
+            return (url.standardizedFileURL, version)
         case .deno:
             let text = result.combinedOutput
             guard let regex = try? NSRegularExpression(pattern: #"deno\s+(\d+\.\d+\.\d+)"#),
@@ -510,18 +568,52 @@ public actor ToolManager {
         }
     }
 
-    private func isExecutableWorking(_ url: URL, proxy: ProxyConfig) async -> Bool {
-        guard FileManager.default.isExecutableFile(atPath: url.path),
-              let result = try? await ProcessRunner.run(executableURL: url, arguments: ["-version"], environment: proxy.childEnvironment(), timeout: 15) else {
-            return false
+    private static func hasEncoder(_ output: String, named name: String) -> Bool {
+        for line in output.components(separatedBy: .newlines) {
+            let tokens = line.split(whereSeparator: { $0.isWhitespace })
+            if tokens.contains(where: { String($0) == name }) { return true }
         }
-        return result.exitCode == 0
+        return false
+    }
+
+    private func probeFFprobe(url: URL, proxy: ProxyConfig) async -> URL? {
+        let fm = FileManager.default
+        var isDir: ObjCBool = false
+        guard fm.fileExists(atPath: url.path, isDirectory: &isDir), !isDir.boolValue,
+              fm.isExecutableFile(atPath: url.path) else {
+            return nil
+        }
+        guard let result = try? await ProcessRunner.run(
+            executableURL: url,
+            arguments: ["-version"],
+            environment: proxy.childEnvironment(),
+            timeout: 15
+        ), result.exitCode == 0, firstNonEmptyLine(result.stdout) != nil else {
+            return nil
+        }
+        return url.standardizedFileURL
+    }
+
+    private func firstValidFFmpegPair(urls: [URL], proxy: ProxyConfig) async -> (ffmpeg: (url: URL, version: String), ffprobeURL: URL)? {
+        var seen: Set<String> = []
+        for url in urls {
+            let normalized = url.standardizedFileURL.path
+            if seen.contains(normalized) { continue }
+            seen.insert(normalized)
+            guard let ffmpeg = await probe(kind: .ffmpeg, url: url, proxy: proxy) else { continue }
+            let besideProbe = ffmpeg.url.deletingLastPathComponent().appendingPathComponent("ffprobe")
+            if let probeURL = await probeFFprobe(url: besideProbe, proxy: proxy) {
+                return (ffmpeg, probeURL)
+            }
+        }
+        return nil
     }
 
     internal func installManagedFFmpeg(proxy: ProxyConfig) async throws {
         guard !isMutatingTools else { throw ToolError.toolsBusy }
         isMutatingTools = true
         defer { isMutatingTools = false }
+        recoverInterruptedInstallations()
         try FileManager.default.createDirectory(at: paths.toolsDirectory, withIntermediateDirectories: true)
         _ = try await installFFmpegPair(proxy: proxy) { _ in }
     }
@@ -534,23 +626,6 @@ public actor ToolManager {
             seen.insert(normalized)
             if let probed = await probe(kind: kind, url: url, proxy: proxy) {
                 return probed
-            }
-        }
-        return nil
-    }
-
-    private func firstValidExecutable(fileURL urls: [URL], name: String, proxy: ProxyConfig) async -> (url: URL, version: String)? {
-        var seen: Set<String> = []
-        for url in urls {
-            let normalized = url.standardizedFileURL.path
-            if seen.contains(normalized) { continue }
-            seen.insert(normalized)
-            if await isExecutableWorking(url, proxy: proxy) {
-                let banner = (try? await ProcessRunner.run(executableURL: url, arguments: ["-version"], timeout: 10))?.stdout ?? ""
-                let version = firstNonEmptyLine(banner).map { line -> String in
-                    line.replacingOccurrences(of: "ffprobe version ", with: "").components(separatedBy: " ").first ?? line
-                } ?? name
-                return (url.standardizedFileURL, version)
             }
         }
         return nil
@@ -624,13 +699,6 @@ public actor ToolManager {
     private func firstMatchingBinary(named name: String, in urls: [URL], proxy: ProxyConfig) async -> (url: URL, version: String)? {
         let kind: ToolKind = name == "yt-dlp" ? .ytDlp : (name == "ffmpeg" ? .ffmpeg : .deno)
         return await firstValid(kind: kind, urls: urls.filter { $0.lastPathComponent == name }, proxy: proxy)
-    }
-
-    private func firstExecutablePath(named name: String, in urls: [URL]) async -> String? {
-        for url in urls where url.lastPathComponent == name && FileManager.default.isExecutableFile(atPath: url.path) {
-            return url.path
-        }
-        return nil
     }
 
     private func locateBinary(named name: String, under directory: URL) throws -> URL {

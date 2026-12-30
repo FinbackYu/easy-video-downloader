@@ -4,12 +4,27 @@ import XCTest
 
 final class PortabilityTests: XCTestCase {
     func testProxyConfigModeBehaviors() {
-        let system = ProxyConfig.system
-        XCTAssertEqual(system.ytDlpProxyArguments(), [])
-        let systemEnv = system.childEnvironment(base: ["PATH": "/usr/bin", "https_proxy": "http://old:1", "NO_PROXY": "internal.local"])
-        XCTAssertNil(systemEnv["https_proxy"])
-        XCTAssertNil(systemEnv["NO_PROXY"])
+        let system = ProxyConfig(mode: .system, systemRoute: SystemProxyRoute(
+            ytDlpProxy: "http://127.0.0.1:8888",
+            httpProxy: "http://127.0.0.1:8888",
+            httpsProxy: "http://127.0.0.1:8888",
+            allProxy: "",
+            noProxy: "localhost,*.local"
+        ))
+        XCTAssertEqual(system.ytDlpProxyArguments(), ["--proxy", "http://127.0.0.1:8888"])
+        let systemEnv = system.childEnvironment(base: ["PATH": "/usr/bin", "https_proxy": "http://old:1", "NO_PROXY": "internal.local", "ALL_PROXY": "socks5://old:1"])
+        XCTAssertEqual(systemEnv["https_proxy"], "http://127.0.0.1:8888")
+        XCTAssertEqual(systemEnv["HTTPS_PROXY"], "http://127.0.0.1:8888")
+        XCTAssertEqual(systemEnv["http_proxy"], "http://127.0.0.1:8888")
+        XCTAssertNil(systemEnv["ALL_PROXY"])
+        XCTAssertEqual(systemEnv["NO_PROXY"], "localhost,*.local")
         XCTAssertTrue(systemEnv["PATH"]?.contains("/opt/homebrew/bin") == true)
+
+        let systemDirect = ProxyConfig(mode: .system, systemRoute: SystemProxyRoute())
+        XCTAssertEqual(systemDirect.ytDlpProxyArguments(), ["--proxy", ""])
+        let systemDirectEnv = systemDirect.childEnvironment(base: ["PATH": "/usr/bin", "https_proxy": "http://old:1"])
+        XCTAssertNil(systemDirectEnv["https_proxy"])
+        XCTAssertNil(systemDirectEnv["NO_PROXY"])
 
         let manual = ProxyConfig.manual("127.0.0.1:8080")
         XCTAssertEqual(manual.ytDlpProxyArguments(), ["--proxy", "http://127.0.0.1:8080"])
@@ -121,6 +136,8 @@ final class PortabilityTests: XCTestCase {
 
         XCTAssertFalse(vm.updateProxy(mode: .manual, manualURL: ""))
         XCTAssertFalse(vm.updateProxy(mode: .manual, manualURL: "ftp://bad host"))
+        XCTAssertFalse(vm.updateProxy(mode: .manual, manualURL: "http://127.0.0.1:0"))
+        XCTAssertFalse(vm.updateProxy(mode: .manual, manualURL: "http://127.0.0.1:99999"))
         XCTAssertTrue(vm.updateProxy(mode: .manual, manualURL: "127.0.0.1:8080"))
         XCTAssertEqual(vm.settings.proxyMode, .manual)
         XCTAssertEqual(vm.settings.proxyURLString, "http://127.0.0.1:8080")

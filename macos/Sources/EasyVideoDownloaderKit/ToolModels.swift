@@ -64,7 +64,7 @@ public struct ToolSetupSnapshot: Equatable, Sendable {
     public var missingTools: [ToolKind] {
         var missing: [ToolKind] = []
         if ytDlpPath.isEmpty { missing.append(.ytDlp) }
-        if ffmpegPath.isEmpty { missing.append(.ffmpeg) }
+        if ffmpegPath.isEmpty || ffprobePath.isEmpty { missing.append(.ffmpeg) }
         if denoPath.isEmpty { missing.append(.deno) }
         return missing
     }

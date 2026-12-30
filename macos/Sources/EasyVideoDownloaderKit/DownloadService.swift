@@ -117,14 +117,16 @@ public struct DownloadService: Sendable {
         let outputDir = URL(fileURLWithPath: configuration.downloadDirectory, isDirectory: true)
         try FileManager.default.createDirectory(at: outputDir, withIntermediateDirectories: true)
 
-        let arguments = Self.makeDownloadArguments(configuration: configuration, url: url, selector: selector, extraArgs: extraArgs, allParts: allParts)
+        var resolvedConfiguration = configuration
+        resolvedConfiguration.proxy = await configuration.proxy.resolved(for: URL(string: url))
+        let arguments = Self.makeDownloadArguments(configuration: resolvedConfiguration, url: url, selector: selector, extraArgs: extraArgs, allParts: allParts)
         let state = DownloadOutputState()
 
         do {
             let result = try await lineRunner(
-                URL(fileURLWithPath: configuration.ytDlpPath),
+                URL(fileURLWithPath: resolvedConfiguration.ytDlpPath),
                 arguments,
-                configuration.proxy,
+                resolvedConfiguration.proxy,
                 session.processHandle
             ) { line in
                 guard let event = ProgressParser.parse(line: line) else { return }

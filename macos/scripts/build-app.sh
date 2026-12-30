@@ -8,6 +8,27 @@ CONFIG="${1:-release}"
 APP_PATH="${EVD_APP_OUTPUT_PATH:-$ROOT/build/Easy Video Downloader.app}"
 ARCH_MODE="${EVD_ARCHES:-universal}"
 
+PREFLIGHT_DIR="$(mktemp -d)"
+trap 'rm -rf "$PREFLIGHT_DIR"' EXIT
+cat > "$PREFLIGHT_DIR/preflight.swift" <<'EOF'
+import SwiftUI
+struct SwiftUIMacroPreflightView: View {
+    @State private var value = 0
+    var body: some View { Text("\(value)") }
+}
+EOF
+if ! swiftc -typecheck "$PREFLIGHT_DIR/preflight.swift" >"$PREFLIGHT_DIR/preflight.log" 2>&1; then
+  echo "Error: SwiftUI macro preflight failed with the current toolchain." >&2
+  echo "Full Xcode is required to build this app (Command Line Tools alone lacks SwiftUI macro plugins)." >&2
+  echo "Install Xcode from the App Store (free; a paid Apple Developer account is NOT required), then run:" >&2
+  echo "  sudo xcode-select -s /Applications/Xcode.app/Contents/Developer" >&2
+  echo "  sudo xcodebuild -license accept" >&2
+  echo "Or point DEVELOPER_DIR at your Xcode.app/Contents/Developer directory." >&2
+  echo "Current xcode-select path: $(xcode-select -p 2>/dev/null || echo unknown)" >&2
+  sed -n '1,12p' "$PREFLIGHT_DIR/preflight.log" >&2
+  exit 1
+fi
+
 echo "Building Swift package ($CONFIG, arch=$ARCH_MODE)..."
 if [ "$ARCH_MODE" = "native" ]; then
   swift build -c "$CONFIG"

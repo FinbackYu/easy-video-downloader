@@ -47,11 +47,13 @@ public struct YtDlpService: Sendable {
         guard !configuration.ytDlpPath.isEmpty else { throw VideoFetchError.toolMissing("yt-dlp") }
         guard !configuration.ffmpegPath.isEmpty else { throw VideoFetchError.toolMissing("FFmpeg") }
 
-        let baseArguments = makeBaseInfoArguments(configuration: configuration)
+        var resolvedConfiguration = configuration
+        resolvedConfiguration.proxy = await configuration.proxy.resolved(for: URL(string: url))
+        let baseArguments = makeBaseInfoArguments(configuration: resolvedConfiguration)
         let probeArgs = baseArguments + [
             "--dump-single-json", "--no-playlist", "--flat-playlist", "--playlist-items", "1:2", "--", url,
         ]
-        let probe = try await invoke(arguments: probeArgs, configuration: configuration, handle: handle)
+        let probe = try await invoke(arguments: probeArgs, configuration: resolvedConfiguration, handle: handle)
         guard probe.exitCode == 0 else { throw mapProcessFailure(probe) }
 
         let first = try decodeVideo(probe.stdout)
@@ -64,11 +66,11 @@ public struct YtDlpService: Sendable {
         guard !entries.isEmpty else { throw VideoFetchError.emptyPlaylist }
 
         if let firstEntryURL = resolveEntryURL(entries[0]), firstEntryURL != url {
-            var current = try await fetchSingleURL(firstEntryURL, baseArguments: baseArguments, configuration: configuration, handle: handle)
+            var current = try await fetchSingleURL(firstEntryURL, configuration: configuration, handle: handle)
             var depth = 0
             while current.type == "playlist", let nested = current.entries?.first, depth < 4 {
                 if let nestedURL = resolveEntryURL(nested) {
-                    current = try await fetchSingleURL(nestedURL, baseArguments: baseArguments, configuration: configuration, handle: handle)
+                    current = try await fetchSingleURL(nestedURL, configuration: configuration, handle: handle)
                 } else {
                     break
                 }
@@ -79,7 +81,7 @@ public struct YtDlpService: Sendable {
         }
 
         let firstURLArgs = baseArguments + ["--dump-single-json", "--yes-playlist", "--playlist-items", "1", "--", url]
-        let firstResult = try await invoke(arguments: firstURLArgs, configuration: configuration, handle: handle)
+        let firstResult = try await invoke(arguments: firstURLArgs, configuration: resolvedConfiguration, handle: handle)
         guard firstResult.exitCode == 0 else { throw mapProcessFailure(firstResult) }
         var info = try decodeVideo(firstResult.stdout)
         var unwrapDepth = 0
@@ -107,9 +109,11 @@ public struct YtDlpService: Sendable {
         return args
     }
 
-    private func fetchSingleURL(_ url: String, baseArguments: [String], configuration: ToolConfiguration, handle: ProcessHandle?) async throws -> VideoInfo {
-        let args = baseArguments + ["--dump-single-json", "--no-playlist", "--", url]
-        let result = try await invoke(arguments: args, configuration: configuration, handle: handle)
+    private func fetchSingleURL(_ url: String, configuration: ToolConfiguration, handle: ProcessHandle?) async throws -> VideoInfo {
+        var resolvedConfiguration = configuration
+        resolvedConfiguration.proxy = await configuration.proxy.resolved(for: URL(string: url))
+        let args = makeBaseInfoArguments(configuration: resolvedConfiguration) + ["--dump-single-json", "--no-playlist", "--", url]
+        let result = try await invoke(arguments: args, configuration: resolvedConfiguration, handle: handle)
         guard result.exitCode == 0 else { throw mapProcessFailure(result) }
         return try decodeVideo(result.stdout)
     }

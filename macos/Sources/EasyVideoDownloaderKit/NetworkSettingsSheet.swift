@@ -118,9 +118,9 @@ struct NetworkSettingsSheet: View {
     private var modeDescription: String {
         switch modeDraft {
         case .system:
-            return "自动使用 macOS「系统设置 → 网络 → 代理」里的配置（含 PAC 和例外列表），下载工具、更新和 yt-dlp 都会走系统代理。一般情况选这项即可。"
+            return "读取 macOS「系统设置 → 网络 → 代理」配置，按目标地址解析代理（固定代理、例外列表，以及 PAC 自动配置脚本），解析结果同时传给 yt-dlp 和 FFmpeg 拉流；工具下载和缩略图直接使用系统代理。若 PAC 无法访问或解析超时，会回退到系统固定代理。一般情况选这项即可。"
         case .manual:
-            return "使用下方填写的代理地址（支持 http、https、socks5）。适合代理软件只开了本地端口、没开系统代理的情况。"
+            return "使用下方填写的代理地址（支持 http、https、socks5、socks5h、socks4，端口 1–65535；省略端口时 HTTP 默认 8080、SOCKS 默认 1080）。纯 SOCKS 代理下 yt-dlp 走 SOCKS，FFmpeg 直接拉流不支持 SOCKS，涉及 HLS 拉流时建议改用代理软件的 HTTP 混合端口。"
         case .direct:
             return "不经过任何代理直接连接。即使系统设置里已开启代理，下载和 yt-dlp 也会绕过代理直连。"
         }
@@ -130,7 +130,7 @@ struct NetworkSettingsSheet: View {
         if viewModel.updateProxy(mode: modeDraft, manualURL: manualDraft) {
             dismiss()
         } else {
-            validationError = "请填写有效的代理地址，例如 http://127.0.0.1:8080 或 socks5://127.0.0.1:1080。"
+            validationError = "请填写有效的代理地址（端口须为 1–65535），例如 http://127.0.0.1:8080 或 socks5://127.0.0.1:1080。"
         }
     }
 }

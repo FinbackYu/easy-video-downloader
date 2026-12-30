@@ -84,13 +84,33 @@ public enum ProxySupport {
         return "http://" + trimmed
     }
 
+    public static let supportedProxySchemes: Set<String> = ["http", "https", "socks5", "socks5h", "socks4"]
+
+    public static func defaultPort(forScheme scheme: String) -> Int {
+        scheme.lowercased().hasPrefix("socks") ? 1080 : 8080
+    }
+
     public static func isValid(_ raw: String) -> Bool {
-        let normalized = normalized(raw)
-        if normalized.isEmpty { return true }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return true }
+        if trimmed.rangeOfCharacter(from: .whitespacesAndNewlines) != nil { return false }
+        let normalized = normalized(trimmed)
         guard let components = URLComponents(string: normalized),
               let scheme = components.scheme?.lowercased(),
-              ["http", "https", "socks5", "socks5h", "socks4"].contains(scheme),
+              supportedProxySchemes.contains(scheme),
               let host = components.host, !host.isEmpty else {
+            return false
+        }
+        if let query = components.query, !query.isEmpty { return false }
+        if let fragment = components.fragment, !fragment.isEmpty { return false }
+        if !components.path.isEmpty && components.path != "/" { return false }
+        if let authorityStart = normalized.range(of: "://")?.upperBound {
+            let remainder = String(normalized[authorityStart...])
+            let authorityEnd = remainder.firstIndex(where: { $0 == "/" || $0 == "?" || $0 == "#" }) ?? remainder.endIndex
+            let authority = remainder[..<authorityEnd]
+            if authority.last == ":" { return false }
+        }
+        if let port = components.port, !(1...65535).contains(port) {
             return false
         }
         return true
@@ -101,12 +121,12 @@ public enum ProxySupport {
         config.timeoutIntervalForRequest = 60
         config.timeoutIntervalForResource = 600
         let normalizedProxy = normalized(rawProxy)
-        guard isValid(normalizedProxy), let url = URLComponents(string: normalizedProxy),
-              let host = url.host else {
+        guard !normalizedProxy.isEmpty, isValid(normalizedProxy), let url = URLComponents(string: normalizedProxy),
+              let host = url.host, let scheme = url.scheme?.lowercased() else {
             return config
         }
-        let port = NSNumber(value: url.port ?? (url.scheme?.lowercased() == "socks5" ? 1080 : 8080))
-        if url.scheme?.lowercased().hasPrefix("socks") == true {
+        let port = NSNumber(value: url.port ?? defaultPort(forScheme: scheme))
+        if scheme.hasPrefix("socks") {
             config.connectionProxyDictionary = [
                 "SOCKSEnable": NSNumber(value: 1),
                 "SOCKSProxy": host,
