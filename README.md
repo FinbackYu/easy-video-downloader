@@ -1,8 +1,8 @@
-# Easy Video Downloader for Windows
+# Easy Video Downloader
 
-Easy Video Downloader is a simple Windows app for [yt-dlp](https://github.com/yt-dlp/yt-dlp) and [FFmpeg](https://ffmpeg.org/). It downloads online videos without any commands to learn or type.
+Easy Video Downloader is a simple app for [yt-dlp](https://github.com/yt-dlp/yt-dlp) and [FFmpeg](https://ffmpeg.org/), with a native SwiftUI app for macOS and a PowerShell app for Windows. It downloads online videos without any commands to learn or type.
 
-Paste a video link, pick a quality, and select **Download**. The app installs the tools it needs, keeps them up to date, and uses FFmpeg to combine separate video and audio when necessary. A terminal version is included too.
+Paste a video link, pick a quality, and select **Download**. The app installs the tools it needs, keeps them up to date, and uses FFmpeg to combine separate video and audio when necessary. Windows includes both a window and a terminal version; macOS has a native window app.
 
 > Only download media that you have permission to save. You are responsible for following the website's terms and applicable law.
 
@@ -27,7 +27,9 @@ Paste a video link, pick a quality, and select **Download**. The app installs th
 - Updates yt-dlp from inside the app with a single key
 - Requires no Python or Node.js installation and does not modify the Windows `PATH`
 
-## Requirements
+## Requirements (Windows)
+
+For macOS requirements and setup, see [macOS native app](#macos-native-app).
 
 - Windows 10 or Windows 11, 64-bit
 - Windows PowerShell 5.1 or newer
@@ -42,7 +44,7 @@ The app is portable: there is no traditional Windows installer and no system-wid
 
 ### Option 1: Download the project as a ZIP
 
-1. Open the [project repository](https://github.com/chester713/easy-video-downloader-windows).
+1. Open the [project repository](https://github.com/chester713/easy-video-downloader).
 2. Select **Code**, then **Download ZIP**.
 3. Extract the ZIP to a permanent folder, such as `C:\Tools\EasyVideoDownloader`.
 4. Open the extracted folder.
@@ -53,8 +55,8 @@ Do not run the launcher from inside the ZIP preview. Extract all files first so 
 ### Option 2: Clone with Git
 
 ```powershell
-git clone https://github.com/chester713/easy-video-downloader-windows.git
-cd easy-video-downloader-windows
+git clone https://github.com/chester713/easy-video-downloader.git
+cd easy-video-downloader
 ```
 
 Then double-click **Start Easy Video Downloader.cmd**, or start the terminal version from PowerShell:
@@ -86,6 +88,82 @@ Once a day, when it starts, the app checks for new versions of its tools and ins
 If a new version of Deno or FFmpeg does not start, the old one is put back. Updates also apply to your own copies of yt-dlp and Deno if the app uses them. A different FFmpeg build, such as a full or nightly one, is left unchanged, and so are tools installed with Scoop, WinGet or Chocolatey.
 
 The app itself is not updated automatically; see [Update this project](#update-this-project).
+
+## macOS native app
+
+The macOS version is a native SwiftUI app written in Swift. It calls `yt-dlp`, `FFmpeg` and `Deno` directly and does not require PowerShell, Python or Node.js. Its interface is currently in Simplified Chinese.
+
+### Requirements (macOS)
+
+- macOS 14 or newer (tested on Apple Silicon; building produces a binary for the Mac's native architecture)
+- Xcode or Xcode Command Line Tools with Swift 6 to build from source
+- An internet connection
+
+### Build and open on macOS
+
+```bash
+cd macos
+./scripts/build-app.sh release
+open "build/Easy Video Downloader.app"
+```
+
+To install it into Applications so it appears in Launchpad:
+
+```bash
+ditto "build/Easy Video Downloader.app" "/Applications/Easy Video Downloader.app"
+open "/Applications/Easy Video Downloader.app"
+```
+
+### How macOS tool setup and updates work
+
+On launch the app looks for `yt-dlp`, `ffmpeg`/`ffprobe` and `deno` in its own tools folder and in standard locations such as `/opt/homebrew/bin`, `/usr/local/bin` and `PATH`. Saved paths are checked on startup.
+
+Tools installed by the app live in `~/Library/Application Support/EasyVideoDownloader/tools`:
+
+- `yt-dlp_macos` (universal `x86_64` + `arm64`) from the official `yt-dlp` release, checked against `SHA2-256SUMS`.
+- Deno for the Mac's CPU architecture (`aarch64-apple-darwin` or `x86_64-apple-darwin`), checked against its published `.sha256sum`.
+- Only if no usable FFmpeg is found: static `ffmpeg` and `ffprobe` from [`shaka-project/static-ffmpeg-binaries`](https://github.com/shaka-project/static-ffmpeg-binaries/releases), checked against the SHA-256 digests published by GitHub Releases (with pinned, verified hashes as a fallback if the GitHub API is rate-limited).
+
+Every downloaded binary must pass its SHA-256 check and a version smoke test before replacing anything. Replacements keep a temporary `.old` backup and restore it if the new binary fails to run. Updates never overwrite user-managed installations:
+
+- Only tools inside the app's own `tools` folder are auto-updated. Homebrew, MacPorts and manually installed tools are reused and skipped by updates.
+- Symlinks pointing outside the app tools folder are treated as external tools.
+- Updates run only when no download, metadata lookup or setup task is active. Check **自动更新工具** to control the daily check, or select **检查更新** at any time.
+
+### Using and configuring the macOS app
+
+1. Paste an `http://` or `https://` link and select **获取视频** (or press `⌘R`), or select **粘贴** to paste and look up in one step.
+2. Pick a quality preset or expand **选择精确格式（高级）** to choose an exact stream. A selected exact format overrides the dropdown; select **改用上方清晰度** to switch back.
+3. Choose the save folder (defaults to `~/Downloads`) and select **下载**.
+4. During a download, **取消** (or `⌘.`) stops the child-process tree and leaves `.part` files so downloading the same video again can continue where it stopped.
+5. When a download finishes, select **在 Finder 中显示** to reveal the file.
+
+**网络设置** (Network settings) accepts an optional proxy URL such as `http://127.0.0.1:7897` or `socks5://127.0.0.1:1080`. The proxy is used for tool downloads and updates and passed to `yt-dlp` with `--proxy`, so the app works when opened from Finder even without terminal proxy environment variables. Leave it empty to use the system network directly.
+
+Settings are stored in `~/Library/Application Support/EasyVideoDownloader/settings.json` and `gui-settings.json`. Set `EASY_VIDEO_DOWNLOADER_HOME` to override the storage folder (useful for isolated testing).
+
+macOS limitations:
+
+- Like the Windows version, browser-cookie/account-login workflows and DRM-protected media are not supported.
+- Live streams that are still running are declined with a notice. Playlist links show a notice and use only the first video.
+- Lookup, download and setup tasks share one activity slot at a time.
+
+### Developer checks on macOS
+
+```bash
+cd macos
+swift test
+```
+
+Opt-in integration and offscreen UI tests (use real network/tools in isolated temporary folders and never modify your real app settings):
+
+```bash
+# EVD_TEST_PROXY is optional; pass it on networks where GitHub release downloads need a proxy
+EVD_RUN_INTEGRATION=1 EVD_TEST_PROXY=http://127.0.0.1:7897 swift test --filter IntegrationTests
+
+# Offscreen SwiftUI rendering + ViewModel end-to-end check (writes PNGs into EVD_UI_SNAPSHOT_DIR)
+EVD_UI_SNAPSHOT_DIR=/tmp/evd-ui-snapshots EVD_TEST_PROXY=http://127.0.0.1:7897 swift test --filter UISnapshotTests
+```
 
 ## Terminal version: first-run setup
 
@@ -257,6 +335,7 @@ Automatic setup retrieves the executables over HTTPS from the sources listed abo
 | `EasyVideoDownloader.Gui.ps1` | The window |
 | `EasyVideoDownloader.Engine.ps1` | Quality choices, downloads and tool updates used by the window |
 | `EasyVideoDownloader.ps1` | Terminal version, and the setup and yt-dlp functions both versions share |
+| `macos/` | Native SwiftUI macOS app (Swift Package), build scripts, icon and tests |
 | `README.md` | Installation and usage documentation |
 
 ## Developer check

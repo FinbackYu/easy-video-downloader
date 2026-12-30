@@ -1,0 +1,231 @@
+import Foundation
+import XCTest
+@testable import EasyVideoDownloaderKit
+
+/// Real network and tool pipeline checks. Enable with:
+/// EVD_RUN_INTEGRATION=1 EVD_TEST_PROXY=http://127.0.0.1:7897 swift test --filter IntegrationTests
+final class IntegrationTests: XCTestCase {
+    private func proxyFromEnv() -> String {
+        ProcessInfo.processInfo.environment["EVD_TEST_PROXY"] ?? ""
+    }
+
+    private func makeIsolatedRoot() throws -> URL {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("EVD Integration \(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        return url
+    }
+
+    func testFullAutoInstallFetchDownloadConvertAndUpdateCheck() async throws {
+        try await requireIntegration()
+
+        let root = try makeIsolatedRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let paths = AppPaths(rootDirectory: root)
+        let store = SettingsStore(paths: paths)
+        let proxy = proxyFromEnv()
+
+        let manager = ToolManager(paths: paths)
+        try await manager.installMissingTools(current: .empty, proxy: proxy) { message in
+            print("[setup] \(message)")
+        }
+
+        let emptySettings = AppSettings(downloadDirectory: root.appendingPathComponent("downloads with space").path, proxyURLString: proxy)
+        let snapshot = await manager.detectTools(savedSettings: emptySettings)
+        XCTAssertTrue(snapshot.isReady, "Expected all three tools ready: \(snapshot)")
+        XCTAssertTrue(snapshot.item(for: .ytDlp)?.isAppManaged == true)
+        XCTAssertTrue(snapshot.item(for: .ffmpeg)?.isAppManaged == true, "Auto-installed FFmpeg should live in app tools dir")
+        XCTAssertTrue(snapshot.item(for: .deno)?.isAppManaged == true)
+
+        let cfg = snapshot.configuration(downloadDirectory: emptySettings.downloadDirectory, proxyURLString: proxy)
+        let videoURL = "https://www.youtube.com/watch?v=jNQXAC9IVRw"
+        let service = YtDlpService()
+        let fetched = try await service.fetchVideoInfo(urlString: videoURL, configuration: cfg)
+        XCTAssertEqual(fetched.info.title, "Me at the zoo")
+        XCTAssertFalse(fetched.isPlaylist)
+        XCTAssertGreaterThan(fetched.info.formats?.count ?? 0, 0)
+        XCTAssertNotNil(FormatLogic.thumbnailURL(for: fetched.info))
+
+        let thumbnailImage = await ThumbnailLoader.loadImage(for: fetched.info, proxy: proxy)
+        XCTAssertNotNil(thumbnailImage, "ThumbnailLoader should fall back to an existing thumbnail URL")
+
+        let qualities = FormatLogic.qualityChoices(for: fetched.info)
+        let mp4Choice = try XCTUnwrap(qualities.first(where: { $0.label.contains("MP4") }))
+        let mp3Choice = try XCTUnwrap(qualities.first(where: { $0.id == "audio-mp3" }))
+        let downloader = DownloadService()
+
+        let mp4Path = try await downloader.download(
+            configuration: cfg, url: videoURL, selector: mp4Choice.selector, extraArgs: mp4Choice.extraArgs,
+            allParts: false, session: DownloadSession(), onProgress: { _ in }
+        )
+        XCTAssertTrue(FileManager.default.fileExists(atPath: mp4Path))
+        let mp4Probe = try await runFFprobe(configuration: cfg, file: mp4Path, args: ["-show_entries", "stream=codec_type,codec_name", "-of", "csv=p=0"])
+        XCTAssertTrue(mp4Probe.contains("video"), mp4Probe)
+        XCTAssertTrue(mp4Probe.contains("audio"), mp4Probe)
+
+        let mp3Path = try await downloader.download(
+            configuration: cfg, url: videoURL, selector: mp3Choice.selector, extraArgs: mp3Choice.extraArgs,
+            allParts: false, session: DownloadSession(), onProgress: { _ in }
+        )
+        let mp3Probe = try await runFFprobe(configuration: cfg, file: mp3Path, args: ["-show_entries", "format=format_name", "-of", "default=nw=1"])
+        XCTAssertTrue(mp3Probe.contains("mp3"), mp3Probe)
+
+        print("[update] checking updates on freshly installed tools...")
+        let updateResults = await manager.updateAppManagedTools(current: snapshot, proxy: proxy) { _ in }
+        for result in updateResults {
+            print("[update] \(result.tool.displayName): \(result.status) \(result.detail)")
+            XCTAssertNotEqual(result.status, .failed, "\(result.tool.displayName) update check failed: \(result.detail)")
+            XCTAssertEqual(result.status, .current, "\(result.tool.displayName) just installed, expected current")
+        }
+
+        var saved = store.loadSettings()
+        saved.proxyURLString = proxy
+        try store.saveSettings(saved)
+    }
+
+    func testRealPlaylistFirstVideoAndHomebrewFFmpegReuse() async throws {
+        try await requireIntegration()
+        let proxy = proxyFromEnv()
+        let paths = AppPaths(rootDirectory: AppPaths.defaultRootDirectory())
+        let manager = ToolManager(paths: paths)
+        let snapshot = await manager.detectTools(savedSettings: AppSettings(proxyURLString: proxy))
+        XCTAssertTrue(snapshot.isReady)
+
+        let cfg = snapshot.configuration(downloadDirectory: NSTemporaryDirectory(), proxyURLString: proxy)
+        let service = YtDlpService()
+        let playlistURL = "https://www.youtube.com/playlist?list=PLBCF2DAC6FFB574DE"
+        let outcome = try await service.fetchVideoInfo(urlString: playlistURL, configuration: cfg)
+        XCTAssertTrue(outcome.isPlaylist)
+        XCTAssertGreaterThanOrEqual(outcome.playlistEntryCount, 1)
+        XCTAssertNotNil(outcome.info.title)
+        XCTAssertFalse((outcome.info.formats ?? []).isEmpty, "First playlist video should have full format list")
+        XCTAssertNotEqual(outcome.info.type, "playlist")
+    }
+
+    func testExternalToolsAreNeverReplacedByUpdater() async throws {
+        try await requireIntegration()
+        let root = try makeIsolatedRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let paths = AppPaths(rootDirectory: root)
+        let manager = ToolManager(paths: paths)
+        let snapshot = await manager.detectTools(savedSettings: AppSettings(proxyURLString: proxyFromEnv()))
+
+        let homebrewFFmpeg = snapshot.ffmpegPath
+        if !homebrewFFmpeg.isEmpty, snapshot.item(for: .ffmpeg)?.isAppManaged == false {
+            let results = await manager.updateAppManagedTools(current: snapshot, proxy: proxyFromEnv()) { _ in }
+            let ffmpegResult = results.first(where: { $0.tool == .ffmpeg })
+            XCTAssertEqual(ffmpegResult?.status, .skipped)
+            XCTAssertTrue(FileManager.default.fileExists(atPath: homebrewFFmpeg))
+        }
+    }
+
+    func testCancelInFlightDownloadStopsProcessTree() async throws {
+        try await requireIntegration()
+        let root = try makeIsolatedRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let paths = AppPaths(rootDirectory: root)
+        let proxy = proxyFromEnv()
+        let manager = ToolManager(paths: paths)
+
+        let preDetected = await manager.detectTools(savedSettings: AppSettings(proxyURLString: proxy))
+        let seed = ToolSetupSnapshot(ffmpegPath: preDetected.ffmpegPath, ffprobePath: preDetected.ffprobePath)
+        try await manager.installMissingTools(current: seed, proxy: proxy) { _ in }
+        var settings = AppSettings(ffmpegPath: preDetected.ffmpegPath, ffprobePath: preDetected.ffprobePath, proxyURLString: proxy)
+        settings.downloadDirectory = root.appendingPathComponent("cancel downloads").path
+        let snapshot = await manager.detectTools(savedSettings: settings)
+        XCTAssertTrue(snapshot.isReady)
+
+        let cfg = snapshot.configuration(downloadDirectory: settings.downloadDirectory, proxyURLString: proxy)
+        let candidates = ["https://www.youtube.com/watch?v=aqz-KE-bpKQ", "https://www.youtube.com/watch?v=eRsGyueVLvQ"]
+        var chosenURL = ""
+        let service = YtDlpService()
+        for candidate in candidates {
+            if let _ = try? await service.fetchVideoInfo(urlString: candidate, configuration: cfg) {
+                chosenURL = candidate
+                break
+            }
+        }
+        XCTAssertFalse(chosenURL.isEmpty, "Could not read a long test video URL")
+
+        let flag = CancelTestFlag()
+        let session = DownloadSession()
+        let downloader = DownloadService()
+        let task = Task<String, Error> {
+            try await downloader.download(
+                configuration: cfg,
+                url: chosenURL,
+                selector: "bestvideo+bestaudio/best",
+                extraArgs: [],
+                allParts: false,
+                session: session
+            ) { update in
+                if update.percent >= 0 || !update.detail.isEmpty {
+                    flag.markProgress()
+                }
+            }
+        }
+
+        let waitDeadline = Date().addingTimeInterval(45)
+        let downloadDir = URL(fileURLWithPath: settings.downloadDirectory)
+        while Date() < waitDeadline && !flag.sawProgress {
+            let partials = (try? FileManager.default.contentsOfDirectory(atPath: downloadDir.path).filter { $0.hasSuffix(".part") }) ?? []
+            if !partials.isEmpty { break }
+            try await Task.sleep(nanoseconds: 200_000_000)
+        }
+
+        let cancelStart = Date()
+        session.cancel()
+        do {
+            _ = try await task.value
+            XCTFail("Cancelled download should throw CancellationError")
+        } catch is CancellationError {
+            // Expected.
+        } catch {
+            XCTFail("Expected CancellationError, got \(error)")
+        }
+        XCTAssertLessThan(Date().timeIntervalSince(cancelStart), 8.0)
+
+        try await Task.sleep(nanoseconds: 300_000_000)
+        let ps = try await ProcessRunner.run(executableURL: URL(fileURLWithPath: "/bin/ps"), arguments: ["-axo", "command="], timeout: 10)
+        let leftovers = ps.stdout.components(separatedBy: .newlines).filter {
+            $0.contains(root.path) && ($0.contains("yt-dlp") || $0.contains("ffmpeg") || $0.contains("deno"))
+        }
+        XCTAssertTrue(leftovers.isEmpty, "Orphan child processes still running: \(leftovers)")
+    }
+
+    private func runFFprobe(configuration: ToolConfiguration, file: String, args: [String]) async throws -> String {
+        let candidates = [
+            URL(fileURLWithPath: configuration.ffmpegDirectory).appendingPathComponent("ffprobe").path,
+            configuration.ffprobePath,
+        ].filter { !$0.isEmpty }
+        for candidate in candidates where FileManager.default.isExecutableFile(atPath: candidate) {
+            let result = try await ProcessRunner.run(executableURL: URL(fileURLWithPath: candidate), arguments: args + [file], timeout: 30)
+            if result.exitCode == 0 { return result.stdout }
+        }
+        XCTFail("ffprobe failed for \(file)")
+        return ""
+    }
+
+    private func requireIntegration() async throws {
+        guard ProcessInfo.processInfo.environment["EVD_RUN_INTEGRATION"] == "1" else {
+            throw XCTSkip("Set EVD_RUN_INTEGRATION=1 to run real network/tool integration tests.")
+        }
+    }
+}
+
+private final class CancelTestFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var flag = false
+
+    var sawProgress: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return flag
+    }
+
+    func markProgress() {
+        lock.lock()
+        flag = true
+        lock.unlock()
+    }
+}
