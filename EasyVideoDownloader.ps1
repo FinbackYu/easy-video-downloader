@@ -1,13 +1,22 @@
 [CmdletBinding()]
 param(
-    [switch]$SelfTest
+    [switch]$SelfTest,
+
+    # Defines the functions without starting the terminal app. The windowed app
+    # uses this to share them.
+    [switch]$LoadOnly
 )
 
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
 
 $script:AppName = 'Easy Video Downloader'
-$script:ConfigDirectory = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'EasyVideoDownloader'
+# EASY_VIDEO_DOWNLOADER_HOME keeps settings somewhere else, mainly for testing.
+$script:ConfigDirectory = if ($env:EASY_VIDEO_DOWNLOADER_HOME) {
+    $env:EASY_VIDEO_DOWNLOADER_HOME
+} else {
+    Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'EasyVideoDownloader'
+}
 $script:ConfigPath = Join-Path $script:ConfigDirectory 'settings.json'
 $script:YtDlpDownloadUrl = 'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe'
 $script:YtDlpChecksumsUrl = 'https://github.com/yt-dlp/yt-dlp/releases/latest/download/SHA2-256SUMS'
@@ -560,6 +569,11 @@ function Install-Tools {
     Write-Host "Installation folder (press Enter to use: $defaultDirectory)"
     $entered = (Read-Host 'Folder').Trim()
     $installDirectory = if ($entered) { ConvertTo-NormalizedPath $entered } else { $defaultDirectory }
+    return (Install-ToolsTo $installDirectory)
+}
+
+function Install-ToolsTo {
+    param([Parameter(Mandatory = $true)][string]$InstallDirectory)
 
     if (-not (Test-Path -LiteralPath $installDirectory -PathType Container)) {
         $null = [IO.Directory]::CreateDirectory($installDirectory)
@@ -1399,7 +1413,9 @@ function Start-Application {
     }
 }
 
-if ($SelfTest) {
+if ($LoadOnly) {
+    # Only the functions above were wanted.
+} elseif ($SelfTest) {
     Invoke-SelfTest
 } else {
     Start-Application

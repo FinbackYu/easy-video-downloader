@@ -1,12 +1,17 @@
 # Easy Video Downloader for Windows
 
-Easy Video Downloader is an interactive command-line interface for [yt-dlp](https://github.com/yt-dlp/yt-dlp) and [FFmpeg](https://ffmpeg.org/). It helps Windows users download online videos without having to learn or type yt-dlp and FFmpeg commands.
+Easy Video Downloader is a simple Windows app for [yt-dlp](https://github.com/yt-dlp/yt-dlp) and [FFmpeg](https://ffmpeg.org/). It downloads online videos without any commands to learn or type.
 
-Paste a video URL, review the formats offered by the website, and choose an option by number. The app handles the download and, when necessary, uses FFmpeg to combine separate video and audio streams.
+Paste a video link, pick a quality, and select **Download**. The app installs the tools it needs, keeps them up to date, and uses FFmpeg to combine separate video and audio when necessary. A terminal version is included too.
 
 > Only download media that you have permission to save. You are responsible for following the website's terms and applicable law.
 
 ## Features
+
+- A normal window: paste a link, see the video, choose a quality, download
+- Simple choices such as **1080p MP4** and **Audio only (MP3)**, with exact formats for those who want them
+- Progress, speed and time left, with a Cancel button
+- Keeps yt-dlp, Deno and FFmpeg up to date automatically
 
 - Guided first-run setup
 - Uses an existing yt-dlp and FFmpeg installation, or installs both automatically
@@ -52,15 +57,41 @@ git clone https://github.com/chester713/easy-video-downloader-windows.git
 cd easy-video-downloader-windows
 ```
 
-Then double-click **Start Easy Video Downloader.cmd**, or start it from PowerShell:
+Then double-click **Start Easy Video Downloader.cmd**, or start the terminal version from PowerShell:
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\EasyVideoDownloader.ps1
 ```
 
-## First-run setup
+## Using the app
 
-The app offers two setup methods the first time it starts.
+1. Double-click **Start Easy Video Downloader.cmd**. A console window may flash briefly.
+2. The first time, select **Install automatically**, or **I already have them...** to choose the folder that contains your own copies of yt-dlp, FFmpeg and Deno.
+3. Copy a video link and select **Paste**, or type the link and select **Find video**.
+4. Choose a quality. MP4 plays almost anywhere. **Best quality** can be sharper, but may produce an MKV or WebM file.
+5. Select **Download**. When it finishes, **Show in folder** opens the file's location.
+
+A cancelled download leaves a `.part` file. Download the same video again to continue it.
+
+### Automatic updates
+
+Once a day, when it starts, the app checks for new versions of its tools and installs them in the background. Clear **Update tools automatically** to turn this off, or select **Check now** at any time.
+
+| Tool | How it is updated |
+| --- | --- |
+| yt-dlp | yt-dlp's own updater |
+| Deno | The official Deno release, checked against its published checksum |
+| FFmpeg | The same Gyan essentials build that automatic setup installs, checked against its published checksum |
+
+If a new version of Deno or FFmpeg does not start, the old one is put back. Updates also apply to your own copies of yt-dlp and Deno if the app uses them. A different FFmpeg build, such as a full or nightly one, is left unchanged, and so are tools installed with Scoop, WinGet or Chocolatey.
+
+The app itself is not updated automatically; see [Update this project](#update-this-project).
+
+## Terminal version: first-run setup
+
+The rest of this guide covers **Start Easy Video Downloader (Terminal).cmd**, which offers the same downloads through a text menu. Both versions share the same tools and download folder.
+
+The terminal app offers two setup methods the first time it starts.
 
 ### Use tools that are already installed
 
@@ -94,9 +125,9 @@ WARNING: No supported JavaScript runtime could be found. YouTube extraction with
 
 Automatic setup installs Deno for you. If you use existing tools, or set the app up with an older version, the app offers to install Deno when it starts. You can decline and continue, and you will be asked again on the next start.
 
-## How to use the app
+## How to use the terminal version
 
-1. Start **Start Easy Video Downloader.cmd**.
+1. Start **Start Easy Video Downloader (Terminal).cmd**.
 2. Paste the complete `http://` or `https://` address of a video.
 3. Wait while yt-dlp reads the video information and available formats.
 4. Review the displayed format table.
@@ -154,7 +185,11 @@ The file contains only local program and download-directory paths. It does not c
 
 If a saved executable is moved or removed, the app detects the problem and starts setup again.
 
+The window keeps its automatic-update choice and the time of the last check in `gui-settings.json` in the same folder.
+
 ## Updating
+
+The window updates its tools by itself. These steps are for the terminal version.
 
 ### Update yt-dlp
 
@@ -208,7 +243,7 @@ Automatic setup retrieves the executables over HTTPS from the sources listed abo
 
 - The app downloads one video at a time. For a playlist or channel link, it offers to download only the first video.
 - When the app has its own Deno, personal yt-dlp configuration files are ignored, so options set there, such as a proxy or cookies, do not apply. Without Deno they are still read, because they may set another JavaScript runtime.
-- There is no graphical desktop interface; interaction happens in a guided terminal window.
+- The app is not a signed program, so Windows may ask for confirmation the first time you open a downloaded copy.
 - Browser-cookie and account-login workflows are not currently included.
 - Available formats, codecs, and estimated sizes depend entirely on information supplied by the source website.
 - DRM-protected media is not supported.
@@ -217,8 +252,11 @@ Automatic setup retrieves the executables over HTTPS from the sources listed abo
 
 | File | Purpose |
 | --- | --- |
-| `EasyVideoDownloader.ps1` | Main PowerShell application, setup workflow, format browser, and downloader |
-| `Start Easy Video Downloader.cmd` | Double-clickable Windows launcher |
+| `Start Easy Video Downloader.cmd` | Opens the app window |
+| `Start Easy Video Downloader (Terminal).cmd` | Opens the terminal version |
+| `EasyVideoDownloader.Gui.ps1` | The window |
+| `EasyVideoDownloader.Engine.ps1` | Quality choices, downloads and tool updates used by the window |
+| `EasyVideoDownloader.ps1` | Terminal version, and the setup and yt-dlp functions both versions share |
 | `README.md` | Installation and usage documentation |
 
 ## Developer check
@@ -227,7 +265,10 @@ Run the built-in tests without opening the interactive workflow:
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\EasyVideoDownloader.ps1 -SelfTest
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\EasyVideoDownloader.Gui.ps1 -SelfTest
 ```
+
+Set the environment variable `EASY_VIDEO_DOWNLOADER_HOME` to a folder to test with separate settings and tools.
 
 The checks cover URL validation, format conversion, video-only audio pairing, formats with unreported codecs, missing format lists, size formatting, filtering of unsupported storyboard entries, trailing-backslash handling for folder paths, Deno version detection and argument passing, playlist handling, download arguments, and the setup menu, Deno offer and download-folder prompts (using scripted answers).
 
