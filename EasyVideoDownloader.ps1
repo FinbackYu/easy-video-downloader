@@ -563,6 +563,17 @@ function Get-UserConfigurationArguments {
     return @()
 }
 
+function Get-ProxyArguments {
+    param([Parameter(Mandatory = $true)]$Configuration)
+
+    # Set by the window. Without it, yt-dlp follows the Windows settings. The
+    # value is joined with "=", because Windows PowerShell drops empty arguments
+    # and an empty proxy means "connect directly".
+    $argument = Get-PropertyValue $Configuration 'ProxyArgument'
+    if ($argument) { return @($argument) }
+    return @()
+}
+
 function Install-Tools {
     $defaultDirectory = Join-Path $script:ConfigDirectory 'tools'
     Write-Host ''
@@ -784,6 +795,7 @@ function Invoke-YtDlpInformation {
         '--ffmpeg-location', $ffmpegDirectory
     )
     $arguments += $PlaylistArguments
+    $arguments += @(Get-ProxyArguments $Configuration)
     $arguments += @(Get-JavaScriptRuntimeArguments $Configuration)
     $arguments += @('--', $Url)
 
@@ -1115,6 +1127,7 @@ function Get-DownloadArguments {
         '--output', $outputTemplate,
         '--format', $FormatChoice.Selector
     )
+    $arguments += @(Get-ProxyArguments $Configuration)
     if (-not $AllParts) {
         # Guarantees that a playlist link never downloads more than one video.
         $arguments += @('--playlist-items', '1')

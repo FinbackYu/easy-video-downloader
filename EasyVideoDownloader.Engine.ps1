@@ -134,7 +134,8 @@ function Enter-ToolLock {
 # ---------------------------------------------------------------- Preferences
 
 function Get-Preferences {
-    $preferences = [pscustomobject]@{ AutoUpdate = $true; LastUpdateCheck = ''; Language = '' }
+    $preferences = [pscustomobject]@{ AutoUpdate = $true; LastUpdateCheck = ''; Language = ''
+        ProxyMode = 'system'; ProxyType = 'http'; ProxyAddress = ''; ProxyPort = '' }
     try {
         if (Test-Path -LiteralPath $script:PreferencesPath -PathType Leaf) {
             $saved = Get-Content -LiteralPath $script:PreferencesPath -Raw | ConvertFrom-Json
@@ -144,6 +145,11 @@ function Get-Preferences {
             if ($lastCheck) { $preferences.LastUpdateCheck = [string]$lastCheck }
             $language = Get-PropertyValue $saved 'Language'
             if ($language) { $preferences.Language = [string]$language }
+            $mode = Get-PropertyValue $saved 'ProxyMode'
+            if (@('system', 'manual', 'none') -contains $mode) { $preferences.ProxyMode = $mode }
+            $type = Get-PropertyValue $saved 'ProxyType'
+            if (@('http', 'socks5') -contains $type) { $preferences.ProxyType = $type }
+            foreach ($name in @('ProxyAddress', 'ProxyPort')) { $preferences.$name = [string](Get-PropertyValue $saved $name) }
         }
     } catch {
         # Unreadable preferences fall back to the defaults.
@@ -174,6 +180,107 @@ function Test-UpdateDue {
     }
     # A date in the future means the clock changed, so check again.
     return (($last -gt $Now) -or (($Now - $last).TotalHours -ge 24))
+}
+
+# --------------------------------------------------------------------- Proxy
+
+$script:ConnectionTestUrl = 'https://www.youtube.com/generate_204'
+$script:OriginalProxy = $null
+
+function ConvertTo-ProxyAddress {
+    param([string]$Type, [string]$Address, [string]$Port)
+
+    # People often paste a whole address such as http://127.0.0.1:7890.
+    $match = [regex]::Match($Address.Trim(), '^(?:(?<type>https?|socks5h?)://)?(?<host>\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9._-]+)(?::(?<port>\d{1,5}))?/?$', 'IgnoreCase')
+    if (-not $match.Success) { return $null }
+    if ($match.Groups['type'].Success) { $Type = if ($match.Groups['type'].Value -like 'socks*') { 'socks5' } else { 'http' } }
+    if ($match.Groups['port'].Success) { $Port = $match.Groups['port'].Value }
+
+    $number = 0
+    if (($Port.Trim() -notmatch '^\d{1,5}$') -or -not [int]::TryParse($Port.Trim(), [ref]$number) -or ($number -lt 1) -or ($number -gt 65535)) { return $null }
+    $name = $match.Groups['host'].Value
+    # "socks5h" lets the proxy look up site names, which matters where local
+    # name lookups are blocked.
+    $scheme = if ($Type -eq 'socks5') { 'socks5h' } else { 'http' }
+    return [pscustomobject]@{ Type = $Type; Address = $name; Port = [string]$number; Url = "${scheme}://${name}:$number" }
+}
+
+function Get-ProxyArgument {
+    param([string]$Mode, $Proxy)
+
+    if ($Mode -eq 'none') { return '--proxy=' }
+    if ($Mode -eq 'manual') { return "--proxy=$($Proxy.Url)" }
+    return ''
+}
+
+function Set-ProcessProxy {
+    param([string]$Mode, $Proxy)
+
+    # Covers what yt-dlp's own option does not: this app's downloads, and the
+    # programs yt-dlp starts, such as FFmpeg. Only this app is affected.
+    $names = @('HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY')
+    if ($null -eq $script:OriginalProxy) {
+        $script:OriginalProxy = @{ Web = [Net.WebRequest]::DefaultWebProxy }
+        foreach ($name in $names) { $script:OriginalProxy[$name] = [Environment]::GetEnvironmentVariable($name) }
+    }
+
+    $values = @{}
+    foreach ($name in $names) { $values[$name] = if ($Mode -eq 'system') { $script:OriginalProxy[$name] } else { $null } }
+    $web = $script:OriginalProxy.Web
+    if ($Mode -eq 'none') {
+        $web = New-Object Net.WebProxy
+        $values['NO_PROXY'] = '*'
+    } elseif (($Mode -eq 'manual') -and ($Proxy.Type -eq 'http')) {
+        $web = New-Object Net.WebProxy $Proxy.Url
+        $values['HTTP_PROXY'] = $Proxy.Url
+        $values['HTTPS_PROXY'] = $Proxy.Url
+    } elseif ($Mode -eq 'manual') {
+        # Windows PowerShell cannot download through SOCKS.
+        $values['ALL_PROXY'] = $Proxy.Url
+    }
+    [Net.WebRequest]::DefaultWebProxy = $web
+    foreach ($name in $names) { [Environment]::SetEnvironmentVariable($name, $values[$name]) }
+}
+
+function Test-ProxyConnection {
+    param([string]$Mode, $Proxy)
+
+    $failure = 'YouTube could not be reached: {0}'
+    if ($Mode -eq 'manual') {
+        $client = New-Object Net.Sockets.TcpClient
+        try {
+            $answered = $client.ConnectAsync($Proxy.Address.Trim('[', ']'), [int]$Proxy.Port).Wait(5000)
+        } catch {
+            $answered = $false
+        } finally {
+            $client.Close()
+        }
+        if (-not $answered) {
+            return [pscustomobject]@{ Success = $false; Text = 'Nothing answered at {0}. Check the address and port, and that your proxy app is running.'; Values = @("$($Proxy.Address):$($Proxy.Port)") }
+        }
+        $failure = 'The proxy answered, but YouTube could not be reached through it: {0}'
+    }
+
+    try {
+        if (($Mode -eq 'manual') -and ($Proxy.Type -eq 'socks5')) {
+            # curl is part of Windows 10 and 11 and supports SOCKS. Certificates
+            # are still checked, but their revocation lists would be fetched
+            # without the proxy.
+            $curl = Join-Path $env:SystemRoot 'System32\curl.exe'
+            $output = @(Get-ProgramOutput $curl @('--silent', '--show-error', '--stderr', '-', '--ssl-no-revoke', '--max-time', '20', '--output', 'NUL', '--proxy', $Proxy.Url, $script:ConnectionTestUrl))
+            if ($LASTEXITCODE -ne 0) { throw ($output -join ' ') }
+        } else {
+            Enable-ModernTls
+            $request = [Net.WebRequest]::Create($script:ConnectionTestUrl)
+            $request.Timeout = 20000
+            $request.GetResponse().Close()
+        }
+        return [pscustomobject]@{ Success = $true; Text = 'Connected. YouTube can be reached.'; Values = @() }
+    } catch {
+        $exception = $_.Exception
+        while ($exception.InnerException) { $exception = $exception.InnerException }
+        return [pscustomobject]@{ Success = $false; Text = $failure; Values = @($exception.Message) }
+    }
 }
 
 # --------------------------------------------------------------------- Setup
@@ -307,7 +414,9 @@ function Get-ThumbnailUrl {
     # Windows cannot always show WebP pictures, so the best JPEG or PNG is used.
     $urls = @(Get-PropertyValue $VideoInformation 'thumbnails' | Where-Object { $null -ne $_ } |
         ForEach-Object { Get-PropertyValue $_ 'url' })
-    $urls = @(Get-PropertyValue $VideoInformation 'thumbnail') + $urls
+    # yt-dlp's own choice is known to exist, but the listed ones may not, so it
+    # goes last, where it is preferred.
+    $urls = $urls + @(Get-PropertyValue $VideoInformation 'thumbnail')
     $usable = @($urls | Where-Object { $_ -and ($_ -match '^https?://[^?#]+\.(jpe?g|png)([?#]|$)') })
     if ($usable.Count -gt 0) { return $usable[-1] }
     return $null
@@ -571,7 +680,7 @@ function Update-YtDlpProgram {
     try {
         $Shared.Replacing = $true
         $before = [string]@(Get-ProgramOutput $Configuration.YtDlpPath @('--ignore-config', '--version'))[0]
-        $null = Get-ProgramOutput $Configuration.YtDlpPath @('--ignore-config', '--update')
+        $null = Get-ProgramOutput $Configuration.YtDlpPath (@('--ignore-config') + @(Get-ProxyArguments $Configuration) + @('--update'))
         if ($LASTEXITCODE -ne 0) { throw 'yt-dlp could not update itself.' }
         $after = [string]@(Get-ProgramOutput $Configuration.YtDlpPath @('--ignore-config', '--version'))[0]
         return [pscustomobject]@{ Tool = 'yt-dlp'; Result = $(if ($before -eq $after) { 'current' } else { 'updated' }); Detail = $after }
@@ -760,12 +869,41 @@ function Invoke-EngineSelfTest {
     Assert-Equal ($arguments[-2..-1] -join ' ') '-- https://example.com/v' 'address position'
     if ($arguments -notcontains 'mp3') { throw 'Self-test failed: MP3 conversion was not requested.' }
 
+    # Proxy settings
+    Assert-Equal (ConvertTo-ProxyAddress 'http' '127.0.0.1' '7890').Url 'http://127.0.0.1:7890' 'HTTP proxy'
+    Assert-Equal (ConvertTo-ProxyAddress 'socks5' 'proxy.local' ' 1080 ').Url 'socks5h://proxy.local:1080' 'SOCKS proxy'
+    Assert-Equal (ConvertTo-ProxyAddress 'http' 'socks5://127.0.0.1:7891/' '').Url 'socks5h://127.0.0.1:7891' 'pasted proxy address'
+    Assert-Equal (ConvertTo-ProxyAddress 'http' '[::1]' '8080').Url 'http://[::1]:8080' 'IPv6 proxy'
+    foreach ($case in @(@('', '80'), @('127.0.0.1', ''), @('127.0.0.1', '0'), @('127.0.0.1', '65536'), @('127.0.0.1', '80a'), @('a b', '80'), @('user:secret@host', '80'), @('host" --exec x', '80'))) {
+        if ($null -ne (ConvertTo-ProxyAddress 'http' $case[0] $case[1])) { throw "Self-test failed: proxy '$($case[0])' port '$($case[1])' was accepted." }
+    }
+    $proxy = ConvertTo-ProxyAddress 'http' '127.0.0.1' '7890'
+    foreach ($case in @(@('system', ''), @('none', '--proxy='), @('manual', '--proxy=http://127.0.0.1:7890'))) {
+        $argument = Get-ProxyArgument $case[0] $proxy
+        Assert-Equal $argument $case[1] "proxy argument for $($case[0])"
+        $configuration = [pscustomobject]@{ FfmpegPath = 'C:\t\ffmpeg.exe'; DenoPath = ''; DownloadDirectory = 'C:\v'; ProxyArgument = $argument }
+        $found = @(Get-WindowDownloadArguments $configuration 'https://example.com/v' @(Get-QualityChoices ([pscustomobject]@{ title = 'x' }))[-1] $false | Where-Object { $_ -like '--proxy*' })
+        Assert-Equal ($found -join ',') $case[1] "download proxy for $($case[0])"
+    }
+    $before = $env:HTTP_PROXY
+    try {
+        Set-ProcessProxy 'manual' $proxy
+        Assert-Equal $env:HTTPS_PROXY 'http://127.0.0.1:7890' 'proxy for helper programs'
+        Assert-Equal ([Net.WebRequest]::DefaultWebProxy.GetProxy([uri]'https://example.com/').Port) 7890 'proxy for tool downloads'
+        Set-ProcessProxy 'none'
+        Assert-Equal "$env:HTTP_PROXY|$env:NO_PROXY" '|*' 'direct connection'
+    } finally {
+        Set-ProcessProxy 'system'
+    }
+    Assert-Equal $env:HTTP_PROXY $before 'restored proxy'
+
     # Text helpers
     Assert-Equal (Format-Duration 3725) '1:02:05' 'long duration'
     Assert-Equal (Format-Duration 59.6) '1:00' 'short duration'
     Assert-Equal (Get-FriendlyError "WARNING: x`nERROR: [youtube] abc123: Video unavailable") 'Video unavailable' 'error text'
     Assert-Equal (Get-FriendlyError 'no error here') '' 'missing error text'
     Assert-Equal (Get-ThumbnailUrl ([pscustomobject]@{ thumbnail = 'https://i.test/a.webp'; thumbnails = @([pscustomobject]@{ url = 'https://i.test/b.jpg?x=1' }) })) 'https://i.test/b.jpg?x=1' 'thumbnail'
+    Assert-Equal (Get-ThumbnailUrl ([pscustomobject]@{ thumbnail = 'https://i.test/good.jpg'; thumbnails = @([pscustomobject]@{ url = 'https://i.test/missing.jpg' }) })) 'https://i.test/good.jpg' 'preferred thumbnail'
 
     # Update rules
     Assert-Equal (Get-FfmpegReleaseVersion 'ffmpeg version 8.0.1-essentials_build-www.gyan.dev Copyright') '8.0.1' 'standard FFmpeg'

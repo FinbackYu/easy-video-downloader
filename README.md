@@ -13,6 +13,7 @@ Paste a video link, pick a quality, and select **Download**. The app installs th
 - Progress, speed and time left, with a Cancel button
 - Keeps yt-dlp, Deno and FFmpeg up to date automatically
 - Available in English, Simplified Chinese, Spanish, Russian and French
+- Works with HTTP and SOCKS5 proxies
 
 - Guided first-run setup
 - Uses an existing yt-dlp and FFmpeg installation, or installs both automatically
@@ -81,6 +82,20 @@ The window starts in your Windows language if it is available, and in English ot
 Error messages that come from yt-dlp or a website stay in English. The terminal version is in English only.
 
 All translations are in `EasyVideoDownloader.Languages.json`. To correct one, edit the text on the right of the colon and keep placeholders such as `{0}`. To add a language, copy a whole language block, change its code and name, translate its texts, and add the code to the list in `Invoke-LanguageSelfTest`. The [developer check](#developer-check) reports missing texts.
+
+### Network settings and proxies
+
+Most people can leave this alone. A VPN or a proxy set in Windows normally works without changes. Open **Network settings** at the bottom of the window if you need something else:
+
+| Connection | What it does |
+| --- | --- |
+| Use Windows settings | Follows the proxy set in Windows, if there is one |
+| Use this proxy | Connects to your own proxy app at the type, address and port you enter, for example HTTP, `127.0.0.1`, `7890` |
+| No proxy | Connects directly, even if Windows has a proxy |
+
+The proxy app must already be running; this app only connects to it. **Test connection** checks the address and port, and whether YouTube can be reached. The settings affect only this app.
+
+With SOCKS5, Windows cannot fetch everything through the proxy: installing tools and updating Deno and FFmpeg follow the Windows settings instead, preview pictures are not shown, and streams that FFmpeg has to fetch itself may fail. Choose HTTP if your proxy app offers it. Proxies that need a user name and password are not supported, and yt-dlp does not read automatic proxy scripts (PAC). The terminal version follows the Windows settings.
 
 ### Automatic updates
 
@@ -194,7 +209,7 @@ The file contains only local program and download-directory paths. It does not c
 
 If a saved executable is moved or removed, the app detects the problem and starts setup again.
 
-The window keeps its language, its automatic-update choice and the time of the last check in `gui-settings.json` in the same folder.
+The window keeps its language, its network settings, its automatic-update choice and the time of the last check in `gui-settings.json` in the same folder.
 
 ## Updating
 

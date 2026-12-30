@@ -174,6 +174,39 @@ trap {
           </DockPanel>
         </Border>
 
+        <Border Style="{StaticResource Card}" Padding="16,10" Margin="0,0,0,8">
+          <Expander x:Name="NetworkExpander" Header="Network settings">
+            <StackPanel Margin="0,12,0,6">
+              <Label Content="Connection" Target="{Binding ElementName=ProxyModeBox}" Padding="0" Margin="0,0,0,6" FontWeight="SemiBold"/>
+              <ComboBox x:Name="ProxyModeBox" DisplayMemberPath="Label" Padding="8,7" AutomationProperties.Name="Connection"/>
+              <StackPanel x:Name="ProxyFields" Margin="0,12,0,0">
+                <Grid>
+                  <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="110"/>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="100"/>
+                  </Grid.ColumnDefinitions>
+                  <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                  </Grid.RowDefinitions>
+                  <Label Content="Type" Target="{Binding ElementName=ProxyTypeBox}" Padding="0" Margin="0,0,0,6" FontWeight="SemiBold"/>
+                  <Label Content="Address" Target="{Binding ElementName=ProxyAddressBox}" Grid.Column="1" Padding="0" Margin="8,0,0,6" FontWeight="SemiBold"/>
+                  <Label Content="Port" Target="{Binding ElementName=ProxyPortBox}" Grid.Column="2" Padding="0" Margin="8,0,0,6" FontWeight="SemiBold"/>
+                  <ComboBox x:Name="ProxyTypeBox" Grid.Row="1" Padding="8,7" AutomationProperties.Name="Type"/>
+                  <TextBox x:Name="ProxyAddressBox" Grid.Row="1" Grid.Column="1" Padding="8,7" Margin="8,0,0,0" BorderBrush="#8A97A5" AutomationProperties.Name="Address"/>
+                  <TextBox x:Name="ProxyPortBox" Grid.Row="1" Grid.Column="2" Padding="8,7" Margin="8,0,0,0" BorderBrush="#8A97A5" AutomationProperties.Name="Port"/>
+                </Grid>
+                <TextBlock x:Name="ProxyNote" Style="{StaticResource Muted}" FontSize="12" Margin="0,8,0,0"/>
+              </StackPanel>
+              <DockPanel Margin="0,14,0,0">
+                <Button x:Name="ProxyTestButton" DockPanel.Dock="Left" Content="Test connection" Margin="0,0,12,0" VerticalAlignment="Top"/>
+                <TextBlock x:Name="ProxyMessage" TextWrapping="Wrap" VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite"/>
+              </DockPanel>
+            </StackPanel>
+          </Expander>
+        </Border>
+
         <TextBlock Style="{StaticResource Muted}" FontSize="12" Margin="2,4,0,0" Text="Only download media you have permission to save."/>
       </StackPanel>
     </ScrollViewer>
@@ -206,6 +239,7 @@ $script:MessageSource = @{ Text = ''; Kind = 'Info'; Values = @() }
 $script:ToolStatusSource = { '' }
 $script:UpdateResults = @()
 $script:UpdateError = ''
+$script:ProxyMessageSource = @{ Text = ''; Kind = 'Info'; Values = @() }
 
 # ---------------------------------------------------------- Background tasks
 
@@ -218,7 +252,7 @@ function Start-BackgroundTask {
         [Parameter(Mandatory = $true)][scriptblock]$OnFailure
     )
 
-    if ($Name -ne 'update') {
+    if (@('update', 'proxytest') -notcontains $Name) {
         # Do not briefly show what the previous task last reported.
         $Ui.ProgressStatus.Text = ''
         $Ui.ProgressDetail.Text = ''
@@ -366,6 +400,7 @@ function Set-WindowLanguage {
     }
     Update-ChoiceTexts
     Update-SetupText
+    Update-ProxyTexts
     Show-Message $script:MessageSource.Text $script:MessageSource.Kind $script:MessageSource.Values
     Set-ToolStatus $script:ToolStatusSource
 }
@@ -383,11 +418,104 @@ function Update-Controls {
     Set-Visible $Ui.SetupPanel ([bool]($script:Setup -and -not $ready))
     Set-Visible $Ui.LinkPanel $ready
     Set-Visible $Ui.VideoPanel ([bool]($ready -and $script:Video))
-    foreach ($name in @('FindButton', 'PasteButton', 'UrlBox', 'QualityBox', 'FormatExpander', 'FolderButton', 'DownloadButton', 'InstallButton', 'LocateButton')) {
+    foreach ($name in @('FindButton', 'PasteButton', 'UrlBox', 'QualityBox', 'FormatExpander', 'FolderButton', 'DownloadButton', 'InstallButton', 'LocateButton', 'ProxyModeBox', 'ProxyFields')) {
         $Ui[$name].IsEnabled = $idle
     }
+    $Ui.ProxyTestButton.IsEnabled = $idle -and -not (Get-RunningTask @('proxytest'))
     $Ui.UpdateButton.IsEnabled = $ready -and -not (Get-RunningTask @('update'))
     if ($script:Setup) { $Ui.FolderText.Text = $script:Setup.DownloadDirectory }
+}
+
+# -------------------------------------------------------------------- Proxy
+
+function Get-SelectedProxyMode {
+    if ($Ui.ProxyModeBox.SelectedItem) { return $Ui.ProxyModeBox.SelectedItem.Code }
+    return $script:Preferences.ProxyMode
+}
+
+function Get-ProxyFromForm {
+    return (ConvertTo-ProxyAddress ([string]$Ui.ProxyTypeBox.SelectedItem).ToLowerInvariant() $Ui.ProxyAddressBox.Text $Ui.ProxyPortBox.Text)
+}
+
+function Show-ProxyMessage {
+    param([string]$Text, [ValidateSet('Info', 'Success', 'Error')][string]$Kind = 'Info', [string[]]$Values = @())
+
+    $script:ProxyMessageSource = @{ Text = $Text; Kind = $Kind; Values = $Values }
+    $Ui.ProxyMessage.Text = Get-LocalText $Text $Values
+    $Ui.ProxyMessage.Foreground = switch ($Kind) { 'Error' { '#8E1B16' } 'Success' { '#0E5A2C' } default { '#566372' } }
+}
+
+function Update-ProxyTexts {
+    $mode = Get-SelectedProxyMode
+    $modes = @(
+        [pscustomobject]@{ Code = 'system'; Label = (Get-LocalText 'Use Windows settings (recommended)') }
+        [pscustomobject]@{ Code = 'manual'; Label = (Get-LocalText 'Use this proxy') }
+        [pscustomobject]@{ Code = 'none'; Label = (Get-LocalText 'No proxy') }
+    )
+    $Ui.ProxyModeBox.ItemsSource = $modes
+    $Ui.ProxyModeBox.SelectedItem = @($modes | Where-Object { $_.Code -eq $mode })[0]
+    Update-ProxyFields
+    Show-ProxyMessage $script:ProxyMessageSource.Text $script:ProxyMessageSource.Kind $script:ProxyMessageSource.Values
+}
+
+function Update-ProxyFields {
+    Set-Visible $Ui.ProxyFields ((Get-SelectedProxyMode) -eq 'manual')
+    $Ui.ProxyNote.Text = if ($Ui.ProxyTypeBox.SelectedItem -eq 'SOCKS5') {
+        Get-LocalText 'SOCKS5 is used for videos and yt-dlp updates. Installing tools and updating Deno and FFmpeg use the Windows settings instead, and preview pictures are not shown. Choose HTTP if your proxy app offers it.'
+    } else {
+        Get-LocalText 'Your proxy app must already be running. This app only connects to it.'
+    }
+}
+
+function Sync-Proxy {
+    param([switch]$Quiet)
+
+    # Applies what the form shows. An incomplete proxy stops the action instead
+    # of silently connecting some other way.
+    $mode = Get-SelectedProxyMode
+    $proxy = $null
+    if ($mode -eq 'manual') {
+        $proxy = Get-ProxyFromForm
+        if (-not $proxy) {
+            if (-not $Quiet) {
+                $Ui.NetworkExpander.IsExpanded = $true
+                Show-ProxyMessage 'Enter the proxy address and a port from 1 to 65535. You can find both in your proxy app.' 'Error'
+                $Ui.ProxyTestButton.BringIntoView()
+            }
+            return $false
+        }
+        # A pasted full address is split into the separate fields.
+        $Ui.ProxyTypeBox.SelectedItem = $proxy.Type.ToUpperInvariant()
+        $Ui.ProxyAddressBox.Text = $proxy.Address
+        $Ui.ProxyPortBox.Text = $proxy.Port
+        $script:Preferences.ProxyType = $proxy.Type
+        $script:Preferences.ProxyAddress = $proxy.Address
+        $script:Preferences.ProxyPort = $proxy.Port
+    }
+    $script:Preferences.ProxyMode = $mode
+    Save-Preferences $script:Preferences
+    Set-ProcessProxy $mode $proxy
+    return $true
+}
+
+function Get-TaskConfiguration {
+    $configuration = $script:Setup | Select-Object *
+    $argument = Get-ProxyArgument $script:Preferences.ProxyMode (Get-ProxyFromForm)
+    $configuration | Add-Member -NotePropertyName ProxyArgument -NotePropertyValue $argument -Force
+    return $configuration
+}
+
+function Start-ProxyTest {
+    if ((Get-RunningTask @('proxytest')) -or -not (Sync-Proxy)) { return }
+    Show-ProxyMessage 'Testing the connection...'
+    Start-BackgroundTask -Name 'proxytest' -Arguments @{ Mode = $script:Preferences.ProxyMode; Proxy = (Get-ProxyFromForm) } `
+        -Body { param($Mode, $Proxy) Test-ProxyConnection $Mode $Proxy } `
+        -OnSuccess {
+            param($Result)
+            $answer = $Result[-1]
+            Show-ProxyMessage $answer.Text $(if ($answer.Success) { 'Success' } else { 'Error' }) $answer.Values
+        } `
+        -OnFailure { param($Message) Show-ProxyMessage 'YouTube could not be reached: {0}' 'Error' @($Message) }
 }
 
 # -------------------------------------------------------------------- Setup
@@ -441,8 +569,8 @@ function Start-Setup {
 }
 
 function Start-ToolUpdate {
-    if (Get-RunningTask @('update')) { return }
-    Start-BackgroundTask -Name 'update' -Arguments @{ Configuration = $script:Setup } `
+    if ((Get-RunningTask @('update')) -or -not (Sync-Proxy)) { return }
+    Start-BackgroundTask -Name 'update' -Arguments @{ Configuration = (Get-TaskConfiguration) } `
         -Body { param($Configuration) Update-AllTools $Configuration $Shared $State } `
         -OnSuccess {
             param($Result)
@@ -473,8 +601,9 @@ function Start-FindVideo {
         return
     }
     Show-Message ''
+    if (-not (Sync-Proxy)) { Update-Controls; return }
     $script:VideoUrl = $url
-    Start-BackgroundTask -Name 'find' -Arguments @{ Configuration = $script:Setup; Url = $url } `
+    Start-BackgroundTask -Name 'find' -Arguments @{ Configuration = (Get-TaskConfiguration); Url = $url } `
         -Body {
             param($Configuration, $Url)
             # The terminal app asks before using the first video of a playlist.
@@ -501,7 +630,10 @@ function Show-Video {
         Where-Object { $_ }) -join '  -  '
 
     $Ui.Thumbnail.Source = $null
-    $thumbnail = Get-ThumbnailUrl $Information
+    # Windows cannot fetch pictures through SOCKS, and going around the proxy
+    # would reveal what is being watched.
+    $usesSocks = ($script:Preferences.ProxyMode -eq 'manual') -and ($script:Preferences.ProxyType -eq 'socks5')
+    $thumbnail = if ($usesSocks) { $null } else { Get-ThumbnailUrl $Information }
     Set-Visible $Ui.ThumbnailFrame ([bool]$thumbnail)
     if ($thumbnail) {
         try {
@@ -548,13 +680,13 @@ function Start-Download {
     if ($Ui.FormatExpander.IsExpanded -and $exact) {
         $choice = [pscustomobject]@{ Selector = $exact.Selector; Extra = @() }
     }
-    if (-not $choice) { return }
+    if (-not $choice -or -not (Sync-Proxy)) { return }
 
     Show-Message ''
     Set-Visible $Ui.DonePanel $false
     Start-BackgroundTask -Name 'download' `
         -Arguments @{
-            Configuration = $script:Setup
+            Configuration = Get-TaskConfiguration
             Url           = $script:VideoUrl
             Choice        = $choice
             AllParts      = ((Get-PropertyValue $script:Video '_type') -eq 'multi_video')
@@ -608,6 +740,11 @@ function Select-Folder {
 $script:StaticTexts = @(Get-StaticTexts $script:Window | Where-Object { $_.Element -ne $script:Window })
 $script:StaticTexts += @($Ui.FormatList.View.Columns | ForEach-Object { [pscustomobject]@{ Element = $_; Property = 'Header'; Text = [string]$_.Header } })
 
+$Ui.ProxyTypeBox.ItemsSource = @('HTTP', 'SOCKS5')
+$Ui.ProxyTypeBox.SelectedItem = $script:Preferences.ProxyType.ToUpperInvariant()
+$Ui.ProxyAddressBox.Text = $script:Preferences.ProxyAddress
+$Ui.ProxyPortBox.Text = $script:Preferences.ProxyPort
+
 # The first start follows Windows; after that, the user's own choice is kept.
 $startLanguage = if ($script:Preferences.Language) { $script:Preferences.Language } else { (Get-UICulture).Name }
 Set-WindowLanguage $startLanguage
@@ -619,6 +756,15 @@ $Ui.LanguageBox.Add_SelectionChanged({
     $script:Preferences.Language = $script:LanguageCode
     Save-Preferences $script:Preferences
 })
+
+$null = Sync-Proxy -Quiet
+$Ui.ProxyModeBox.Add_DropDownClosed({ Update-ProxyFields; Show-ProxyMessage ''; $null = Sync-Proxy -Quiet })
+$Ui.ProxyModeBox.Add_SelectionChanged({ Update-ProxyFields })
+$Ui.ProxyTypeBox.Add_SelectionChanged({ Update-ProxyFields })
+foreach ($name in @('ProxyModeBox', 'ProxyTypeBox', 'ProxyAddressBox', 'ProxyPortBox')) {
+    $Ui[$name].Add_LostKeyboardFocus({ $null = Sync-Proxy -Quiet })
+}
+$Ui.ProxyTestButton.Add_Click({ Start-ProxyTest })
 
 $Ui.AutoUpdateBox.IsChecked = $script:Preferences.AutoUpdate
 $Ui.AutoUpdateBox.Add_Click({
@@ -658,6 +804,7 @@ $Ui.ShowFileButton.Add_Click({
     }
 })
 $Ui.InstallButton.Add_Click({
+    if (-not (Sync-Proxy)) { return }
     $script:SetupMessage = ''
     Start-Setup -Body { param($Setup) Install-MissingTools $Setup } -Arguments @{ Setup = $script:Setup }
 })
