@@ -107,6 +107,7 @@ public struct DownloadService: Sendable {
         onProgress: @escaping @Sendable (ProgressUpdate) async -> Void
     ) async throws -> String {
         guard FormatLogic.isValidHTTPURL(url) else { throw DownloadError.invalidConfiguration("视频链接无效。") }
+        if let proxyError = configuration.proxy.validationError { throw DownloadError.invalidConfiguration(proxyError) }
         guard !configuration.ytDlpPath.isEmpty, !configuration.ffmpegPath.isEmpty else {
             throw DownloadError.invalidConfiguration("yt-dlp 或 FFmpeg 路径未配置。")
         }

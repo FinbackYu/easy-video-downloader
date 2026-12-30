@@ -37,7 +37,88 @@ private final class PACScriptCache: @unchecked Sendable {
     }
 }
 
+private final class PACRouteCache: @unchecked Sendable {
+    static let shared = PACRouteCache()
+
+    private struct Entry {
+        let route: SystemProxyRoute?
+        let cachedAt: Date
+    }
+
+    private let lock = NSLock()
+    private var entries: [String: Entry] = [:]
+
+    func lookup(for key: String, now: Date = Date()) -> (hit: Bool, route: SystemProxyRoute?) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let entry = entries[key] else { return (false, nil) }
+        let ttl: TimeInterval = entry.route != nil ? 60 : 30
+        guard now.timeIntervalSince(entry.cachedAt) < ttl else {
+            entries.removeValue(forKey: key)
+            return (false, nil)
+        }
+        return (true, entry.route)
+    }
+
+    func store(route: SystemProxyRoute?, for key: String) {
+        lock.lock()
+        entries[key] = Entry(route: route, cachedAt: Date())
+        lock.unlock()
+    }
+}
+
+private final class ResumeOnce<T: Sendable>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<T, Never>?
+
+    init(_ continuation: CheckedContinuation<T, Never>) {
+        self.continuation = continuation
+    }
+
+    func resume(returning value: T) {
+        lock.lock()
+        let current = continuation
+        continuation = nil
+        lock.unlock()
+        current?.resume(returning: value)
+    }
+}
+
+private final class PACInFlightRegistry: @unchecked Sendable {
+    static let shared = PACInFlightRegistry()
+
+    private let lock = NSLock()
+    private var tasks: [String: Task<[[String: Any]]?, Never>] = [:]
+
+    func task(for key: String, operation: @escaping @Sendable () -> [[String: Any]]?) -> Task<[[String: Any]]?, Never> {
+        lock.lock()
+        if let existing = tasks[key] {
+            lock.unlock()
+            return existing
+        }
+        let created = Task.detached(priority: .utility) { [weak self] () -> [[String: Any]]? in
+            let result = operation()
+            self?.remove(key)
+            return result
+        }
+        tasks[key] = created
+        lock.unlock()
+        return created
+    }
+
+    private func remove(_ key: String) {
+        lock.lock()
+        tasks.removeValue(forKey: key)
+        lock.unlock()
+    }
+}
+
 public enum SystemProxyResolver {
+    public static let pacEvaluationTimeout: TimeInterval = 5
+
+    // Bounds concurrent native PAC evaluations so pathological non-terminating scripts cannot spawn unbounded threads.
+    private static let pacWorkerLimiter = DispatchSemaphore(value: 2)
+
     public static func liveSettings() -> [String: Any] {
         guard let unmanaged = CFNetworkCopySystemProxySettings() else { return [:] }
         let dict = unmanaged.takeRetainedValue() as NSDictionary
@@ -47,7 +128,8 @@ public enum SystemProxyResolver {
     public static func resolve(
         for targetURL: URL?,
         settings: [String: Any]? = nil,
-        pacScriptProvider: (@Sendable (URL) async throws -> String)? = nil
+        pacScriptProvider: (@Sendable (URL) async throws -> String)? = nil,
+        pacTimeout: TimeInterval = SystemProxyResolver.pacEvaluationTimeout
     ) async -> SystemProxyRoute {
         let resolvedSettings = settings ?? liveSettings()
         if isPACEnabled(resolvedSettings),
@@ -58,19 +140,22 @@ public enum SystemProxyResolver {
                 urlString: (resolvedSettings["ProxyAutoConfigURLString"] as? String) ?? "",
                 provider: pacScriptProvider
             ) {
-                let evaluated = await withTaskGroup(of: SystemProxyRoute?.self) { group -> SystemProxyRoute? in
-                    group.addTask {
-                        evaluatePACScript(script, settings: resolvedSettings, targetURL: evaluationURL)
-                    }
-                    group.addTask {
-                        try? await Task.sleep(nanoseconds: 5_000_000_000)
-                        return nil
-                    }
-                    let first = await group.next() ?? nil
-                    group.cancelAll()
-                    return first
+                let cacheKey = "\(pacURL.absoluteString)#\(script.hashValue)#\(script.count)#\(evaluationURL.absoluteString)"
+                let cached = PACRouteCache.shared.lookup(for: cacheKey)
+                if cached.hit {
+                    return cached.route ?? fixedRoute(for: targetURL, settings: resolvedSettings)
                 }
-                if let evaluated { return evaluated }
+
+                let entries = await evaluateWithTimeout(seconds: pacTimeout) {
+                    await runPACScriptTask(script: script, url: evaluationURL).value
+                }
+                if let entries {
+                    let route = route(from: entries, settings: resolvedSettings)
+                    PACRouteCache.shared.store(route: route, for: cacheKey)
+                    return route
+                } else {
+                    PACRouteCache.shared.store(route: nil, for: cacheKey)
+                }
             }
         }
         return fixedRoute(for: targetURL, settings: resolvedSettings)
@@ -78,55 +163,53 @@ public enum SystemProxyResolver {
 
     public static func fixedRoute(for targetURL: URL?, settings: [String: Any]? = nil) -> SystemProxyRoute {
         let resolvedSettings = settings ?? liveSettings()
-        let noProxy = bypassListString(from: resolvedSettings)
         let probeURL = targetURL ?? URL(string: "https://example.com")!
-
-        let targetEntries = proxyEntries(for: probeURL, settings: resolvedSettings)
-        let ytDlpProxy = firstProxyURLEntry(in: targetEntries) ?? ""
-
-        let httpURL = schemeVariantURL(of: probeURL, scheme: "http")
-        let httpsURL = schemeVariantURL(of: probeURL, scheme: "https")
-        let httpEntries = proxyEntries(for: httpURL, settings: resolvedSettings)
-        let httpsEntries = proxyEntries(for: httpsURL, settings: resolvedSettings)
-
-        let httpProxy = firstHTTPProxyURLEntry(in: httpEntries) ?? ""
-        let httpsProxy = firstHTTPProxyURLEntry(in: httpsEntries) ?? ""
-        var allProxy = ""
-        if httpProxy.isEmpty || httpsProxy.isEmpty {
-            allProxy = firstSOCKSProxyURLEntry(in: targetEntries + httpEntries + httpsEntries) ?? ""
-        }
-
-        return SystemProxyRoute(
-            ytDlpProxy: ytDlpProxy,
-            httpProxy: httpProxy,
-            httpsProxy: httpsProxy,
-            allProxy: allProxy,
-            noProxy: noProxy
-        )
+        return route(from: proxyEntries(for: probeURL, settings: resolvedSettings), settings: resolvedSettings)
     }
 
-    static func evaluatePACScript(_ script: String, settings: [String: Any], targetURL: URL) -> SystemProxyRoute? {
-        guard let targetEntries = runPACScript(script, for: targetURL) else { return nil }
-        let httpURL = schemeVariantURL(of: targetURL, scheme: "http")
-        let httpsURL = schemeVariantURL(of: targetURL, scheme: "https")
-        let httpEntries = (httpURL != targetURL ? runPACScript(script, for: httpURL) : nil) ?? targetEntries
-        let httpsEntries = (httpsURL != targetURL ? runPACScript(script, for: httpsURL) : nil) ?? targetEntries
-
-        let ytDlpProxy = firstProxyURLEntry(in: targetEntries) ?? ""
-        let httpProxy = firstHTTPProxyURLEntry(in: httpEntries) ?? ""
-        let httpsProxy = firstHTTPProxyURLEntry(in: httpsEntries) ?? ""
-        var allProxy = ""
-        if httpProxy.isEmpty || httpsProxy.isEmpty {
-            allProxy = firstSOCKSProxyURLEntry(in: targetEntries + httpEntries + httpsEntries) ?? ""
+    private static func route(from entries: [[String: Any]], settings: [String: Any]) -> SystemProxyRoute {
+        let proxyURL = firstProxyURLEntry(in: entries) ?? ""
+        let noProxy = bypassListString(from: settings)
+        if proxyURL.isEmpty {
+            return SystemProxyRoute(ytDlpProxy: "", httpProxy: "", httpsProxy: "", allProxy: "", noProxy: noProxy)
         }
+        if proxyURL.hasPrefix("http://") || proxyURL.hasPrefix("https://") {
+            return SystemProxyRoute(ytDlpProxy: proxyURL, httpProxy: proxyURL, httpsProxy: proxyURL, allProxy: "", noProxy: noProxy)
+        }
+        return SystemProxyRoute(ytDlpProxy: proxyURL, httpProxy: "", httpsProxy: "", allProxy: proxyURL, noProxy: noProxy)
+    }
 
-        return SystemProxyRoute(
-            ytDlpProxy: ytDlpProxy,
-            httpProxy: httpProxy,
-            httpsProxy: httpsProxy,
-            allProxy: allProxy,
-            noProxy: bypassListString(from: settings)
-        )
+    private static func evaluateWithTimeout<T: Sendable>(seconds: TimeInterval, operation: @escaping @Sendable () async -> T?) async -> T? {
+        await withCheckedContinuation { continuation in
+            let once = ResumeOnce(continuation)
+            Task.detached(priority: .utility) {
+                try? await Task.sleep(nanoseconds: UInt64(max(0, seconds) * 1_000_000_000))
+                once.resume(returning: nil)
+            }
+            Task.detached(priority: .utility) {
+                let value = await operation()
+                once.resume(returning: value)
+            }
+        }
+    }
+
+    private static func runPACScriptTask(script: String, url: URL) -> Task<[[String: Any]]?, Never> {
+        let key = "\(script.hashValue)#\(script.count)#\(url.absoluteString)"
+        return PACInFlightRegistry.shared.task(for: key) {
+            guard pacWorkerLimiter.wait(timeout: .now()) == .success else { return nil }
+            defer { pacWorkerLimiter.signal() }
+            return runPACScript(script, for: url)
+        }
+    }
+
+    private static func runPACScript(_ script: String, for url: URL) -> [[String: Any]]? {
+        var error: Unmanaged<CFError>? = nil
+        guard let unmanaged = CFNetworkCopyProxiesForAutoConfigurationScript(script as CFString, url as CFURL, &error) else {
+            if let error { _ = error.takeRetainedValue() }
+            return nil
+        }
+        let array = unmanaged.takeRetainedValue() as NSArray
+        return array.compactMap { $0 as? [String: Any] }
     }
 
     private static func isPACEnabled(_ settings: [String: Any]) -> Bool {
@@ -177,26 +260,10 @@ public enum SystemProxyResolver {
         return script
     }
 
-    private static func runPACScript(_ script: String, for url: URL) -> [[String: Any]]? {
-        var error: Unmanaged<CFError>? = nil
-        guard let unmanaged = CFNetworkCopyProxiesForAutoConfigurationScript(script as CFString, url as CFURL, &error) else {
-            if let error { _ = error.takeRetainedValue() }
-            return nil
-        }
-        let array = unmanaged.takeRetainedValue() as NSArray
-        return array.compactMap { $0 as? [String: Any] }
-    }
-
     private static func proxyEntries(for url: URL, settings: [String: Any]) -> [[String: Any]] {
         let unmanaged = CFNetworkCopyProxiesForURL(url as CFURL, settings as CFDictionary)
         let array = unmanaged.takeRetainedValue() as NSArray
         return array.compactMap { $0 as? [String: Any] }
-    }
-
-    private static func schemeVariantURL(of url: URL, scheme: String) -> URL {
-        var components = URLComponents(url: url, resolvingAgainstBaseURL: false)
-        components?.scheme = scheme
-        return components?.url ?? url
     }
 
     private static func firstProxyURLEntry(in entries: [[String: Any]]) -> String? {
@@ -211,24 +278,6 @@ public enum SystemProxyResolver {
             if type == kCFProxyTypeSOCKS as String {
                 return socksProxyURLString(from: entry)
             }
-        }
-        return nil
-    }
-
-    private static func firstHTTPProxyURLEntry(in entries: [[String: Any]]) -> String? {
-        for entry in entries {
-            guard let type = entry[kCFProxyTypeKey as String] as? String else { continue }
-            if type == kCFProxyTypeNone as String { return nil }
-            if type == kCFProxyTypeHTTP as String || type == kCFProxyTypeHTTPS as String {
-                if let url = httpProxyURLString(from: entry) { return url }
-            }
-        }
-        return nil
-    }
-
-    private static func firstSOCKSProxyURLEntry(in entries: [[String: Any]]) -> String? {
-        for entry in entries where (entry[kCFProxyTypeKey as String] as? String) == (kCFProxyTypeSOCKS as String) {
-            if let url = socksProxyURLString(from: entry) { return url }
         }
         return nil
     }

@@ -97,6 +97,7 @@ public struct NetworkClient: Sendable {
     }
 
     public func fetchData(from url: URL, headers: [String: String] = [:], timeout: TimeInterval = 60) async throws -> Data {
+        if let message = proxy.validationError { throw ToolError.invalidProxy(message) }
         let config = proxy.urlSessionConfiguration()
         config.timeoutIntervalForRequest = timeout
         let session = URLSession(configuration: config)
@@ -126,6 +127,7 @@ public struct NetworkClient: Sendable {
     }
 
     public func downloadFile(from url: URL, to destination: URL, label: String) async throws {
+        if let message = proxy.validationError { throw ToolError.invalidProxy(message) }
         let config = proxy.urlSessionConfiguration()
         let session = URLSession(configuration: config)
         defer { session.finishTasksAndInvalidate() }

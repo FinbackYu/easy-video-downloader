@@ -145,9 +145,12 @@ public enum ToolError: LocalizedError, Equatable {
     case verificationFailed(String, String)
     case toolMissing(String)
     case toolNotFoundInFolder(String)
+    case invalidProxy(String)
 
     public var errorDescription: String? {
         switch self {
+        case .invalidProxy(let detail):
+            return detail
         case .toolsBusy:
             return "工具正在被安装或更新，请稍候。"
         case .downloadFailed(let detail):

@@ -2,8 +2,10 @@ import Foundation
 import XCTest
 @testable import EasyVideoDownloaderKit
 
-/// Real network and tool pipeline checks. Enable with:
+/// Real network and tool pipeline checks in isolated temporary folders (never touch real app settings/tools).
+/// Enable with:
 /// EVD_RUN_INTEGRATION=1 EVD_TEST_PROXY=http://127.0.0.1:7897 swift test --filter IntegrationTests
+/// `testExternalToolsAreNeverReplacedByUpdater` is offline and also runs in plain `swift test`.
 final class IntegrationTests: XCTestCase {
     private func proxyFromEnv() -> ProxyConfig {
         let raw = ProcessInfo.processInfo.environment["EVD_TEST_PROXY"] ?? ""
@@ -15,6 +17,16 @@ final class IntegrationTests: XCTestCase {
             .appendingPathComponent("EVD Integration \(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         return url
+    }
+
+    private func provisionIsolatedTools(in paths: AppPaths, proxy: ProxyConfig) async throws -> ToolSetupSnapshot {
+        let manager = ToolManager(paths: paths)
+        try await manager.installMissingTools(current: .empty, proxy: proxy) { _ in }
+        let snapshot = await manager.detectTools(savedSettings: AppSettings(proxyMode: proxy.mode, proxyURLString: proxy.manualURL))
+        guard snapshot.isReady else {
+            throw NSError(domain: "IntegrationTests", code: 1, userInfo: [NSLocalizedDescriptionKey: "Tools not ready after isolated install: \(snapshot)"])
+        }
+        return snapshot
     }
 
     func testFullAutoInstallFetchDownloadConvertAndUpdateCheck() async throws {
@@ -93,15 +105,16 @@ final class IntegrationTests: XCTestCase {
         try store.saveSettings(saved)
     }
 
-    func testRealPlaylistFirstVideoAndHomebrewFFmpegReuse() async throws {
+    func testRealPlaylistFirstVideoInIsolatedEnvironment() async throws {
         try await requireIntegration()
+        let root = try makeIsolatedRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let paths = AppPaths(rootDirectory: root)
         let proxy = proxyFromEnv()
-        let paths = AppPaths(rootDirectory: AppPaths.defaultRootDirectory())
-        let manager = ToolManager(paths: paths)
-        let snapshot = await manager.detectTools(savedSettings: AppSettings(proxyMode: proxy.mode, proxyURLString: proxy.manualURL))
-        XCTAssertTrue(snapshot.isReady)
+        let snapshot = try await provisionIsolatedTools(in: paths, proxy: proxy)
 
-        let cfg = snapshot.configuration(downloadDirectory: NSTemporaryDirectory(), proxy: proxy)
+        let downloadDir = root.appendingPathComponent("downloads", isDirectory: true).path
+        let cfg = snapshot.configuration(downloadDirectory: downloadDir, proxy: proxy)
         let service = YtDlpService()
         let playlistURL = "https://www.youtube.com/playlist?list=PLBCF2DAC6FFB574DE"
         let outcome = try await service.fetchVideoInfo(urlString: playlistURL, configuration: cfg)
@@ -112,21 +125,47 @@ final class IntegrationTests: XCTestCase {
         XCTAssertNotEqual(outcome.info.type, "playlist")
     }
 
+    /// Offline check (no requireIntegration): fake external tools outside the app tools folder must always be skipped.
     func testExternalToolsAreNeverReplacedByUpdater() async throws {
-        try await requireIntegration()
         let root = try makeIsolatedRoot()
         defer { try? FileManager.default.removeItem(at: root) }
-        let paths = AppPaths(rootDirectory: root)
-        let manager = ToolManager(paths: paths)
-        let snapshot = await manager.detectTools(savedSettings: AppSettings(proxyMode: proxyFromEnv().mode, proxyURLString: proxyFromEnv().manualURL))
+        let paths = AppPaths(rootDirectory: root.appendingPathComponent("appdata", isDirectory: true))
+        let externalDir = root.appendingPathComponent("external-bin", isDirectory: true)
+        try FileManager.default.createDirectory(at: externalDir, withIntermediateDirectories: true)
 
-        let homebrewFFmpeg = snapshot.ffmpegPath
-        if !homebrewFFmpeg.isEmpty, snapshot.item(for: .ffmpeg)?.isAppManaged == false {
-            let results = await manager.updateAppManagedTools(current: snapshot, proxy: proxyFromEnv()) { _ in }
-            let ffmpegResult = results.first(where: { $0.tool == .ffmpeg })
-            XCTAssertEqual(ffmpegResult?.status, .skipped)
-            XCTAssertTrue(FileManager.default.fileExists(atPath: homebrewFFmpeg))
+        func writeExternal(_ name: String, _ body: String) throws -> String {
+            let url = externalDir.appendingPathComponent(name)
+            try body.write(to: url, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: NSNumber(value: 0o755)], ofItemAtPath: url.path)
+            return url.path
         }
+
+        let ytPath = try writeExternal("yt-dlp", "#!/bin/sh\necho \"2025.05.05\"\n")
+        let denoPath = try writeExternal("deno", "#!/bin/sh\necho \"deno 2.8.0\"\n")
+        let ffPath = try writeExternal("ffmpeg", "#!/bin/sh\nfor a in \"$@\"; do if [ \"$a\" = \"-encoders\" ]; then echo \" A....D libmp3lame MP3\"; exit 0; fi; done\necho \"ffmpeg version 8.0-test\"\n")
+        let probePath = try writeExternal("ffprobe", "#!/bin/sh\necho \"ffprobe version 8.0-test\"\n")
+        let trackedPaths = [ytPath, denoPath, ffPath, probePath]
+        let beforeContents = try trackedPaths.map { try String(contentsOfFile: $0, encoding: .utf8) }
+        let beforeMTimes = try trackedPaths.map { try FileManager.default.attributesOfItem(atPath: $0)[.modificationDate] as? Date }
+
+        let manager = ToolManager(paths: paths)
+        let snapshot = await manager.detectTools(savedSettings: AppSettings(
+            ytDlpPath: ytPath, ffmpegPath: ffPath, ffprobePath: probePath, denoPath: denoPath,
+            downloadDirectory: root.path, proxyMode: .direct
+        ))
+        XCTAssertTrue(snapshot.isReady, "External fake pair should form a ready setup: \(snapshot)")
+        XCTAssertFalse(snapshot.item(for: .ffmpeg)?.isAppManaged ?? true)
+        XCTAssertFalse(snapshot.item(for: .ytDlp)?.isAppManaged ?? true)
+        XCTAssertFalse(snapshot.item(for: .deno)?.isAppManaged ?? true)
+
+        let results = await manager.updateAppManagedTools(current: snapshot, proxy: .manual("http://127.0.0.1:99999")) { _ in }
+        XCTAssertEqual(results.count, 3)
+        XCTAssertTrue(results.allSatisfy { $0.status == .skipped }, "All external tools must be skipped without touching network: \(results)")
+
+        let afterContents = try trackedPaths.map { try String(contentsOfFile: $0, encoding: .utf8) }
+        let afterMTimes = try trackedPaths.map { try FileManager.default.attributesOfItem(atPath: $0)[.modificationDate] as? Date }
+        XCTAssertEqual(beforeContents, afterContents)
+        XCTAssertEqual(beforeMTimes, afterMTimes)
     }
 
     func testCancelInFlightDownloadStopsProcessTree() async throws {
@@ -135,17 +174,10 @@ final class IntegrationTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: root) }
         let paths = AppPaths(rootDirectory: root)
         let proxy = proxyFromEnv()
-        let manager = ToolManager(paths: paths)
+        let snapshot = try await provisionIsolatedTools(in: paths, proxy: proxy)
+        let downloadDirPath = root.appendingPathComponent("cancel downloads").path
+        let cfg = snapshot.configuration(downloadDirectory: downloadDirPath, proxy: proxy)
 
-        let preDetected = await manager.detectTools(savedSettings: AppSettings(proxyMode: proxy.mode, proxyURLString: proxy.manualURL))
-        let seed = ToolSetupSnapshot(ffmpegPath: preDetected.ffmpegPath, ffprobePath: preDetected.ffprobePath)
-        try await manager.installMissingTools(current: seed, proxy: proxy) { _ in }
-        var settings = AppSettings(ffmpegPath: preDetected.ffmpegPath, ffprobePath: preDetected.ffprobePath, proxyMode: proxy.mode, proxyURLString: proxy.manualURL)
-        settings.downloadDirectory = root.appendingPathComponent("cancel downloads").path
-        let snapshot = await manager.detectTools(savedSettings: settings)
-        XCTAssertTrue(snapshot.isReady)
-
-        let cfg = snapshot.configuration(downloadDirectory: settings.downloadDirectory, proxy: proxy)
         let candidates = ["https://www.youtube.com/watch?v=aqz-KE-bpKQ", "https://www.youtube.com/watch?v=eRsGyueVLvQ"]
         var chosenURL = ""
         let service = YtDlpService()
@@ -176,7 +208,7 @@ final class IntegrationTests: XCTestCase {
         }
 
         let waitDeadline = Date().addingTimeInterval(45)
-        let downloadDir = URL(fileURLWithPath: settings.downloadDirectory)
+        let downloadDir = URL(fileURLWithPath: downloadDirPath)
         while Date() < waitDeadline && !flag.sawProgress {
             let partials = (try? FileManager.default.contentsOfDirectory(atPath: downloadDir.path).filter { $0.hasSuffix(".part") }) ?? []
             if !partials.isEmpty { break }
@@ -213,12 +245,10 @@ final class IntegrationTests: XCTestCase {
             throw XCTSkip("System proxy is not enabled on this Mac; skipping system-proxy FFmpeg test.")
         }
 
-        let paths = AppPaths(rootDirectory: AppPaths.defaultRootDirectory())
-        let manager = ToolManager(paths: paths)
-        let snapshot = await manager.detectTools(savedSettings: AppSettings())
-        guard snapshot.isReady else {
-            throw XCTSkip("Local yt-dlp/FFmpeg/Deno not all present; run testFullAutoInstall first.")
-        }
+        let root = try makeIsolatedRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let paths = AppPaths(rootDirectory: root)
+        let snapshot = try await provisionIsolatedTools(in: paths, proxy: proxyFromEnv())
 
         let videoURL = "https://www.youtube.com/watch?v=jNQXAC9IVRw"
         let resolvedProxy = await ProxyConfig.system.resolved(for: URL(string: videoURL))
@@ -253,17 +283,36 @@ final class IntegrationTests: XCTestCase {
             return proto.contains("m3u8") && vcodec != "none" && ($0["url"] as? String)?.isEmpty == false
         })?["url"] as? String)
 
+        let ffmpegArgs = ["-hide_banner", "-loglevel", "error", "-t", "1", "-i", streamURL, "-f", "null", "-"]
         let ffmpegResult = try await ProcessRunner.run(
             executableURL: URL(fileURLWithPath: snapshot.ffmpegPath),
-            arguments: ["-hide_banner", "-loglevel", "error", "-t", "1", "-i", streamURL, "-f", "null", "-"],
+            arguments: ffmpegArgs,
             environment: resolvedProxy.childEnvironment(base: ["PATH": "/usr/bin:/bin"]),
             timeout: 90
         )
         XCTAssertEqual(ffmpegResult.exitCode, 0, "FFmpeg pull under .system env failed: \(ffmpegResult.stderr)")
+
+        // Negative control on clean env without proxy vars: fails on proxy-only networks, may succeed on open networks.
+        do {
+            let control = try await ProcessRunner.run(
+                executableURL: URL(fileURLWithPath: snapshot.ffmpegPath),
+                arguments: ffmpegArgs,
+                environment: ["PATH": "/usr/bin:/bin"],
+                timeout: 15
+            )
+            print("[negative-control] direct no-proxy ffmpeg exit=\(control.exitCode) (0 expected only when direct internet is reachable)")
+        } catch {
+            print("[negative-control] direct no-proxy ffmpeg failed/timed out while .system env succeeded: \(error.localizedDescription)")
+        }
     }
 
     func testDirectModeDownloadWorksWithPoisonedShellProxyEnv() async throws {
         try await requireIntegration()
+        let root = try makeIsolatedRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let paths = AppPaths(rootDirectory: root)
+        let snapshot = try await provisionIsolatedTools(in: paths, proxy: proxyFromEnv())
+
         let poisonedKeys = ["https_proxy", "http_proxy", "HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "all_proxy"]
         var savedEnv: [String: String?] = [:]
         for key in poisonedKeys {
@@ -276,22 +325,8 @@ final class IntegrationTests: XCTestCase {
             }
         }
 
-        let root = try makeIsolatedRoot()
-        defer { try? FileManager.default.removeItem(at: root) }
-        let paths = AppPaths(rootDirectory: AppPaths.defaultRootDirectory())
-        let manager = ToolManager(paths: paths)
-        let detected = await manager.detectTools(savedSettings: AppSettings(proxyMode: .direct))
-        XCTAssertFalse(detected.ffmpegPath.isEmpty, "Need an existing FFmpeg for download configuration")
-
         XCTAssertNil(ProxyConfig.direct.childEnvironment(base: ProcessInfo.processInfo.environment)["https_proxy"])
-        let cfg = ToolConfiguration(
-            ytDlpPath: detected.ytDlpPath,
-            ffmpegPath: detected.ffmpegPath,
-            ffprobePath: detected.ffprobePath,
-            denoPath: detected.denoPath,
-            downloadDirectory: root.path,
-            proxy: .direct
-        )
+        let cfg = snapshot.configuration(downloadDirectory: root.appendingPathComponent("direct downloads").path, proxy: .direct)
         let file = try await DownloadService().download(
             configuration: cfg,
             url: "https://interactive-examples.mdn.mozilla.net/media/cc0-videos/flower.mp4",

@@ -24,7 +24,7 @@ final class ResilienceAndProxyTests: XCTestCase {
         "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo \"\(version)\"; exit 0; fi\nexit 0\n"
     }
 
-    private func fakeFFmpeg(withLame: Bool) -> String {
+    private func fakeFFmpeg(withLame: Bool, version: String = "8.0-test") -> String {
         let lameLine = withLame ? "echo \" A....D libmp3lame           MP3 encoding\"\n" : ""
         return """
         #!/bin/sh
@@ -35,13 +35,13 @@ final class ResilienceAndProxyTests: XCTestCase {
             \(lameLine)            exit 0
           fi
         done
-        echo "ffmpeg version 8.0-test Copyright"
+        echo "ffmpeg version \(version) Copyright"
         exit 0
         """
     }
 
-    private var fakeFFprobe: String {
-        "#!/bin/sh\necho \"ffprobe version 8.0-test\"\nexit 0\n"
+    private func fakeFFprobe(version: String = "8.0-test") -> String {
+        "#!/bin/sh\necho \"ffprobe version \(version)\"\nexit 0\n"
     }
 
     func testManualProxyValidationPortsAndSchemes() {
@@ -80,7 +80,7 @@ final class ResilienceAndProxyTests: XCTestCase {
         XCTAssertNil(socksEnv["https_proxy"])
 
         let invalidManual = ProxyConfig.manual("http://127.0.0.1:99999")
-        XCTAssertEqual(invalidManual.ytDlpProxyArguments(), [])
+        XCTAssertEqual(invalidManual.ytDlpProxyArguments(), ["--proxy", "http://127.0.0.1:9"])
     }
 
     func testSystemProxyFixedHTTPSSplitSOCKSAndExceptions() async throws {
@@ -93,12 +93,18 @@ final class ResilienceAndProxyTests: XCTestCase {
         let httpsRoute = await ProxyConfig.system.resolved(for: httpsURL, systemSettings: fixedSettings)
         XCTAssertEqual(httpsRoute.ytDlpProxyArguments(), ["--proxy", "http://127.0.0.1:2222"])
         XCTAssertEqual(httpsRoute.systemRoute?.httpsProxy, "http://127.0.0.1:2222")
-        XCTAssertEqual(httpsRoute.systemRoute?.httpProxy, "http://127.0.0.1:1111")
+        XCTAssertEqual(httpsRoute.systemRoute?.httpProxy, "http://127.0.0.1:2222", "httpProxy/httpsProxy/ytDlpProxy must be unified so yt-dlp FFmpegFD proxy override cannot diverge")
         XCTAssertEqual(httpsRoute.systemRoute?.noProxy, "*.internal,localhost")
-        let env = httpsRoute.childEnvironment(base: ["PATH": "/usr/bin", "HTTP_PROXY": "http://stale:1"])
+        var env = httpsRoute.childEnvironment(base: ["PATH": "/usr/bin", "HTTP_PROXY": "http://stale:1"])
         XCTAssertEqual(env["https_proxy"], "http://127.0.0.1:2222")
-        XCTAssertEqual(env["http_proxy"], "http://127.0.0.1:1111")
+        XCTAssertEqual(env["http_proxy"], "http://127.0.0.1:2222")
         XCTAssertEqual(env["NO_PROXY"], "*.internal,localhost")
+        // Simulate yt-dlp external.py FFmpegFD overriding http_proxy with --proxy value:
+        if let proxyArg = httpsRoute.ytDlpProxyArguments().last {
+            env["HTTP_PROXY"] = proxyArg
+            env["http_proxy"] = proxyArg
+        }
+        XCTAssertEqual(env["http_proxy"], env["https_proxy"], "After yt-dlp overrides FFmpeg http_proxy, https_proxy must still match")
 
         let bypassURL = try XCTUnwrap(URL(string: "https://api.internal/status"))
         let bypassRoute = await ProxyConfig.system.resolved(for: bypassURL, systemSettings: fixedSettings)
@@ -215,7 +221,7 @@ final class ResilienceAndProxyTests: XCTestCase {
 
         let goodDir = root.appendingPathComponent("good-bin", isDirectory: true)
         try writeScript(goodDir.appendingPathComponent("ffmpeg"), body: fakeFFmpeg(withLame: true))
-        try writeScript(goodDir.appendingPathComponent("ffprobe"), body: fakeFFprobe)
+        try writeScript(goodDir.appendingPathComponent("ffprobe"), body: fakeFFprobe())
 
         let goodSnapshot = await manager.detectTools(savedSettings: AppSettings(
             ffmpegPath: goodDir.appendingPathComponent("ffmpeg").path,
@@ -231,7 +237,7 @@ final class ResilienceAndProxyTests: XCTestCase {
         let noProbeDir = root.appendingPathComponent("no-probe-bin", isDirectory: true)
         try writeScript(noProbeDir.appendingPathComponent("ffmpeg"), body: fakeFFmpeg(withLame: true))
         let otherProbeDir = root.appendingPathComponent("other-probe-bin", isDirectory: true)
-        try writeScript(otherProbeDir.appendingPathComponent("ffprobe"), body: fakeFFprobe)
+        try writeScript(otherProbeDir.appendingPathComponent("ffprobe"), body: fakeFFprobe())
 
         let splitSnapshot = await manager.detectTools(savedSettings: AppSettings(
             ffmpegPath: noProbeDir.appendingPathComponent("ffmpeg").path,
@@ -247,7 +253,7 @@ final class ResilienceAndProxyTests: XCTestCase {
 
         let noLameDir = root.appendingPathComponent("no-lame-bin", isDirectory: true)
         try writeScript(noLameDir.appendingPathComponent("ffmpeg"), body: fakeFFmpeg(withLame: false))
-        try writeScript(noLameDir.appendingPathComponent("ffprobe"), body: fakeFFprobe)
+        try writeScript(noLameDir.appendingPathComponent("ffprobe"), body: fakeFFprobe())
         let noLameSnapshot = await manager.detectTools(savedSettings: AppSettings(
             ffmpegPath: noLameDir.appendingPathComponent("ffmpeg").path,
             ffprobePath: noLameDir.appendingPathComponent("ffprobe").path
@@ -256,7 +262,7 @@ final class ResilienceAndProxyTests: XCTestCase {
 
         try FileManager.default.createDirectory(at: paths.toolsDirectory, withIntermediateDirectories: true)
         try writeScript(paths.toolsDirectory.appendingPathComponent("ffmpeg"), body: fakeFFmpeg(withLame: true))
-        try writeScript(paths.toolsDirectory.appendingPathComponent("ffprobe"), body: fakeFFprobe)
+        try writeScript(paths.toolsDirectory.appendingPathComponent("ffprobe"), body: fakeFFprobe())
         let fallbackManaged = await manager.detectTools(savedSettings: AppSettings(
             ffmpegPath: noLameDir.appendingPathComponent("ffmpeg").path,
             ffprobePath: noLameDir.appendingPathComponent("ffprobe").path
@@ -300,11 +306,11 @@ final class ResilienceAndProxyTests: XCTestCase {
         let ffmpegTarget = paths.toolsDirectory.appendingPathComponent("ffmpeg")
         let probeTarget = paths.toolsDirectory.appendingPathComponent("ffprobe")
         try writeScript(ffmpegTarget, body: fakeFFmpeg(withLame: true))
-        try writeScript(probeTarget, body: fakeFFprobe)
+        try writeScript(probeTarget, body: fakeFFprobe())
         let badFF = root.appendingPathComponent("ffmpeg-bad")
         try writeScript(badFF, body: fakeFFmpeg(withLame: false))
         let newProbe = root.appendingPathComponent("ffprobe-new")
-        try writeScript(newProbe, body: fakeFFprobe)
+        try writeScript(newProbe, body: fakeFFprobe())
 
         do {
             try await manager.replaceFFmpegPair(stagedFFmpeg: badFF, stagedFFprobe: newProbe, proxy: .direct)
@@ -348,6 +354,199 @@ final class ResilienceAndProxyTests: XCTestCase {
         let names = try FileManager.default.contentsOfDirectory(atPath: dir.path)
         let leftovers = names.filter { $0.contains(".staging-") || $0.hasSuffix(".old") }
         XCTAssertTrue(leftovers.isEmpty, "Unexpected leftover files in tools dir: \(leftovers)")
+    }
+
+    func testInvalidManualProxyFailsClosedEverywhere() async throws {
+        let bad = ProxyConfig.manual("http://127.0.0.1:99999")
+        XCTAssertNotNil(bad.validationError)
+        XCTAssertEqual(bad.ytDlpProxyArguments(), ["--proxy", "http://127.0.0.1:9"])
+        let sessionDict = bad.urlSessionConfiguration().connectionProxyDictionary ?? [:]
+        XCTAssertEqual(sessionDict["HTTPProxy"] as? String, "127.0.0.1")
+        XCTAssertEqual((sessionDict["HTTPPort"] as? NSNumber)?.intValue, 9)
+        XCTAssertEqual(sessionDict["HTTPSProxy"] as? String, "127.0.0.1")
+        XCTAssertEqual(bad.childEnvironment(base: ["PATH": "/usr/bin"])["https_proxy"], "http://127.0.0.1:9")
+
+        let runnerCalls = NSLockCounter()
+        let ytService = YtDlpService(runner: { _, _, _ in
+            runnerCalls.increment()
+            return ProcessResult(exitCode: 0, stdout: "{}", stderr: "")
+        })
+        let ytCfg = ToolConfiguration(ytDlpPath: "/tools/yt-dlp", ffmpegPath: "/tools/ffmpeg", downloadDirectory: "/tmp", proxy: bad)
+        do {
+            _ = try await ytService.fetchVideoInfo(urlString: "https://example.com/v", configuration: ytCfg)
+            XCTFail("Invalid manual proxy must fail before yt-dlp runs")
+        } catch let error as VideoFetchError {
+            XCTAssertTrue(error.localizedDescription.contains("手动代理"), error.localizedDescription)
+        }
+
+        let dlRunnerCalls = NSLockCounter()
+        let dlService = DownloadService(runner: { _, _, _, _, _ in
+            dlRunnerCalls.increment()
+            return ProcessResult(exitCode: 0, stdout: "", stderr: "")
+        })
+        let dlCfg = ToolConfiguration(ytDlpPath: "/tools/yt-dlp", ffmpegPath: "/tools/ffmpeg", downloadDirectory: "/tmp", proxy: bad)
+        do {
+            _ = try await dlService.download(configuration: dlCfg, url: "https://example.com/v", selector: "best", extraArgs: [], allParts: false, session: DownloadSession()) { _ in }
+            XCTFail("Invalid manual proxy must fail before download runs")
+        } catch let error as DownloadError {
+            XCTAssertTrue(error.localizedDescription.contains("手动代理"), error.localizedDescription)
+        }
+
+        do {
+            _ = try await NetworkClient(proxy: bad).fetchData(from: URL(string: "https://example.com")!)
+            XCTFail("NetworkClient.fetchData must reject invalid manual proxy")
+        } catch let error as ToolError {
+            guard case .invalidProxy = error else { return XCTFail("Expected invalidProxy, got \(error)") }
+        }
+        do {
+            _ = try await NetworkClient(proxy: bad).downloadFile(
+                from: URL(string: "https://example.com")!,
+                to: URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("never-\(UUID().uuidString)"),
+                label: "test"
+            )
+            XCTFail("NetworkClient.downloadFile must reject invalid manual proxy")
+        } catch let error as ToolError {
+            guard case .invalidProxy = error else { return XCTFail("Expected invalidProxy, got \(error)") }
+        }
+
+        XCTAssertEqual(runnerCalls.value, 0)
+        XCTAssertEqual(dlRunnerCalls.value, 0)
+    }
+
+    func testSlowPACScriptHonorsDefaultTimeoutAndCachesNegativeResult() async throws {
+        let slowScript = """
+        function FindProxyForURL(url, host) {
+            var t = Date.now();
+            while (Date.now() - t < 15000) {}
+            return "PROXY slow-never.test:8080";
+        }
+        """
+        XCTAssertEqual(SystemProxyResolver.pacEvaluationTimeout, 5)
+        let pacSettings: [String: Any] = [
+            "ProxyAutoConfigEnable": 1,
+            "ProxyAutoConfigURLString": "https://slow-pac.example.test/\(UUID().uuidString).pac",
+            "HTTPEnable": 1, "HTTPProxy": "10.0.0.1", "HTTPPort": 3128,
+            "HTTPSEnable": 1, "HTTPSProxy": "10.0.0.1", "HTTPSPort": 3128,
+        ]
+        let provider: @Sendable (URL) async throws -> String = { _ in slowScript }
+        let target = try XCTUnwrap(URL(string: "https://video-slow-pac.test/a.m3u8"))
+
+        let start = Date()
+        let first = await ProxyConfig.system.resolved(for: target, systemSettings: pacSettings, pacScriptProvider: provider)
+        let firstElapsed = Date().timeIntervalSince(start)
+        print("[pac-timeout] first slow PAC elapsed=\(String(format: "%.2f", firstElapsed))s")
+        XCTAssertGreaterThan(firstElapsed, 4.0)
+        XCTAssertLessThan(firstElapsed, 8.5, "Default 5s PAC timeout must return near 5s instead of waiting for slow script")
+        XCTAssertEqual(first.ytDlpProxyArguments(), ["--proxy", "http://10.0.0.1:3128"])
+
+        let secondStart = Date()
+        let second = await ProxyConfig.system.resolved(for: target, systemSettings: pacSettings, pacScriptProvider: provider)
+        let secondElapsed = Date().timeIntervalSince(secondStart)
+        XCTAssertLessThan(secondElapsed, 1.5, "Negative cache must make repeat calls return quickly: \(secondElapsed)")
+        XCTAssertEqual(second.ytDlpProxyArguments(), first.ytDlpProxyArguments())
+    }
+
+    func testHeterogeneousPACRouteNeverSplitsYtDlpAndFFmpegProxies() async throws {
+        let script = """
+        function FindProxyForURL(url, host) {
+            if (dnsDomainIs(host, "split.test")) return "SOCKS 127.0.0.1:1080";
+            if (dnsDomainIs(host, "multi.test")) return "PROXY 10.1.1.1:8080; SOCKS 127.0.0.1:1080";
+            return "DIRECT";
+        }
+        """
+        let settings: [String: Any] = [
+            "ProxyAutoConfigEnable": 1,
+            "ProxyAutoConfigURLString": "https://pac-split.example.test/proxy.pac",
+            "HTTPEnable": 1, "HTTPProxy": "10.9.9.9", "HTTPPort": 1111,
+        ]
+        let provider: @Sendable (URL) async throws -> String = { _ in script }
+
+        let socksPAC = await ProxyConfig.system.resolved(
+            for: URL(string: "https://split.test/v"), systemSettings: settings, pacScriptProvider: provider
+        )
+        XCTAssertEqual(socksPAC.ytDlpProxyArguments(), ["--proxy", "socks5://127.0.0.1:1080"])
+        let socksEnv = socksPAC.childEnvironment(base: ["PATH": "/usr/bin"])
+        XCTAssertNil(socksEnv["http_proxy"], "Do not hand FFmpeg an unrelated HTTP proxy or mismatched http_proxy")
+        XCTAssertNil(socksEnv["https_proxy"])
+        XCTAssertEqual(socksEnv["all_proxy"], "socks5://127.0.0.1:1080")
+
+        let httpPAC = await ProxyConfig.system.resolved(
+            for: URL(string: "https://multi.test/v"), systemSettings: settings, pacScriptProvider: provider
+        )
+        XCTAssertEqual(httpPAC.ytDlpProxyArguments(), ["--proxy", "http://10.1.1.1:8080"])
+        XCTAssertEqual(httpPAC.childEnvironment(base: ["PATH": "/usr/bin"])["https_proxy"], "http://10.1.1.1:8080")
+    }
+
+    func testFFmpegPairTransactionRecoveryNeverLeavesMixedVersions() async throws {
+        let root = try makeTempRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let paths = AppPaths(rootDirectory: root)
+        try paths.makeToolsDirectory()
+        let manager = ToolManager(paths: paths)
+        let ffTarget = paths.toolsDirectory.appendingPathComponent("ffmpeg")
+        let probeTarget = paths.toolsDirectory.appendingPathComponent("ffprobe")
+
+        let v1FF = fakeFFmpeg(withLame: true, version: "1.0-old")
+        let v1Probe = fakeFFprobe(version: "1.0-old")
+        try writeScript(ffTarget, body: v1FF)
+        try writeScript(probeTarget, body: v1Probe)
+        try FileManager.default.copyItem(at: ffTarget, to: ffTarget.appendingPathExtension("old"))
+        try FileManager.default.copyItem(at: probeTarget, to: probeTarget.appendingPathExtension("old"))
+        try manager.writeFFmpegPairTransactionMarker(hadFF: true, hadProbe: true)
+
+        // Simulate crash right after ffmpeg rename but before ffprobe rename.
+        try writeScript(ffTarget, body: fakeFFmpeg(withLame: true, version: "2.0-new"))
+        _ = await manager.detectTools(savedSettings: AppSettings(ffmpegPath: ffTarget.path, ffprobePath: probeTarget.path))
+
+        XCTAssertEqual(try String(contentsOf: ffTarget, encoding: .utf8), v1FF, "Interrupted pair swap must roll back ffmpeg to old version")
+        XCTAssertEqual(try String(contentsOf: probeTarget, encoding: .utf8), v1Probe)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: manager.ffmpegPairTransactionURL.path))
+        try assertCleanToolsDirectory(paths.toolsDirectory)
+
+        // Fresh-install crash: hadFF=false/hadProbe=false with only first target written must clean partial pair.
+        try FileManager.default.removeItem(at: ffTarget)
+        try FileManager.default.removeItem(at: probeTarget)
+        try manager.writeFFmpegPairTransactionMarker(hadFF: false, hadProbe: false)
+        try writeScript(ffTarget, body: fakeFFmpeg(withLame: true, version: "2.0-new"))
+        let afterFreshCrash = await manager.detectTools(savedSettings: AppSettings())
+        XCTAssertFalse(FileManager.default.fileExists(atPath: ffTarget.path), "Incomplete fresh-install target must be removed")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: manager.ffmpegPairTransactionURL.path))
+        if !afterFreshCrash.ffmpegPath.isEmpty {
+            XCTAssertFalse(afterFreshCrash.ffprobePath.isEmpty)
+            XCTAssertEqual(
+                canonical(URL(fileURLWithPath: afterFreshCrash.ffmpegPath).deletingLastPathComponent().path),
+                canonical(URL(fileURLWithPath: afterFreshCrash.ffprobePath).deletingLastPathComponent().path)
+            )
+        } else {
+            XCTAssertTrue(afterFreshCrash.missingTools.contains(.ffmpeg))
+        }
+
+        // Normal commit path leaves neither marker nor backups.
+        let stagedFF = root.appendingPathComponent("staged-ffmpeg")
+        let stagedProbe = root.appendingPathComponent("staged-ffprobe")
+        try writeScript(stagedFF, body: fakeFFmpeg(withLame: true, version: "3.0-committed"))
+        try writeScript(stagedProbe, body: fakeFFprobe(version: "3.0-committed"))
+        try await manager.replaceFFmpegPair(stagedFFmpeg: stagedFF, stagedFFprobe: stagedProbe, proxy: .direct)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: manager.ffmpegPairTransactionURL.path))
+        XCTAssertEqual(try String(contentsOf: ffTarget, encoding: .utf8), fakeFFmpeg(withLame: true, version: "3.0-committed"))
+        try assertCleanToolsDirectory(paths.toolsDirectory)
+    }
+}
+
+private final class NSLockCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+
+    var value: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return count
+    }
+
+    func increment() {
+        lock.lock()
+        count += 1
+        lock.unlock()
     }
 }
 

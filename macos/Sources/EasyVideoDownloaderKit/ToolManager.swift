@@ -422,9 +422,22 @@ public actor ToolManager {
         try await replaceSingleBinary(from: staged, to: target, kind: kind, proxy: proxy)
     }
 
+    static let ffmpegPairTransactionFileName = ".ffmpeg-pair-transaction"
+
+    nonisolated var ffmpegPairTransactionURL: URL {
+        paths.toolsDirectory.appendingPathComponent(Self.ffmpegPairTransactionFileName)
+    }
+
+    nonisolated func writeFFmpegPairTransactionMarker(hadFF: Bool, hadProbe: Bool) throws {
+        let content = "\(hadFF ? "1" : "0")\n\(hadProbe ? "1" : "0")\n"
+        try Data(content.utf8).write(to: ffmpegPairTransactionURL, options: .atomic)
+    }
+
     func replaceFFmpegPair(stagedFFmpeg: URL, stagedFFprobe: URL, proxy: ProxyConfig) async throws {
         let directory = paths.toolsDirectory
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        recoverFFmpegPairTransactionIfNeeded()
+
         let ffTarget = directory.appendingPathComponent("ffmpeg")
         let probeTarget = directory.appendingPathComponent("ffprobe")
         let ffBackup = ffTarget.appendingPathExtension("old")
@@ -440,22 +453,54 @@ public actor ToolManager {
             throw ToolError.verificationFailed("FFmpeg", "新版本无法完整运行（需要 ffmpeg、ffprobe 与 libmp3lame），已保留原有文件")
         }
 
-        for url in [ffBackup, probeBackup] { try? FileManager.default.removeItem(at: url) }
         let hadFF = FileManager.default.fileExists(atPath: ffTarget.path)
         let hadProbe = FileManager.default.fileExists(atPath: probeTarget.path)
-        if hadFF { try FileManager.default.copyItem(at: ffTarget, to: ffBackup) }
-        if hadProbe { do { try FileManager.default.copyItem(at: probeTarget, to: probeBackup) } catch { try? FileManager.default.removeItem(at: ffBackup); throw error } }
+        for url in [ffBackup, probeBackup] { try? FileManager.default.removeItem(at: url) }
 
+        try writeFFmpegPairTransactionMarker(hadFF: hadFF, hadProbe: hadProbe)
         do {
+            if hadFF { try FileManager.default.copyItem(at: ffTarget, to: ffBackup) }
+            if hadProbe { try FileManager.default.copyItem(at: probeTarget, to: probeBackup) }
             try atomicRename(from: ffStaging, to: ffTarget)
             try atomicRename(from: probeStaging, to: probeTarget)
         } catch {
-            if hadFF, FileManager.default.fileExists(atPath: ffBackup.path) { try? restoreFromBackup(backup: ffBackup, target: ffTarget) }
-            if hadProbe, FileManager.default.fileExists(atPath: probeBackup.path) { try? restoreFromBackup(backup: probeBackup, target: probeTarget) }
+            try? rollbackFFmpegPairTransaction(hadFF: hadFF, hadProbe: hadProbe)
+            try? FileManager.default.removeItem(at: ffmpegPairTransactionURL)
             throw error
         }
+
+        // Commit marker removal happens before backup removal so a crash here never mixes old backups with new targets.
+        try? FileManager.default.removeItem(at: ffmpegPairTransactionURL)
         try? FileManager.default.removeItem(at: ffBackup)
         try? FileManager.default.removeItem(at: probeBackup)
+    }
+
+    private func rollbackFFmpegPairTransaction(hadFF: Bool, hadProbe: Bool) throws {
+        let directory = paths.toolsDirectory
+        let pairs: [(target: URL, backup: URL, hadExisting: Bool)] = [
+            (directory.appendingPathComponent("ffmpeg"), directory.appendingPathComponent("ffmpeg.old"), hadFF),
+            (directory.appendingPathComponent("ffprobe"), directory.appendingPathComponent("ffprobe.old"), hadProbe),
+        ]
+        for entry in pairs {
+            if entry.hadExisting {
+                if FileManager.default.fileExists(atPath: entry.backup.path) {
+                    try restoreFromBackup(backup: entry.backup, target: entry.target)
+                }
+            } else if FileManager.default.fileExists(atPath: entry.target.path) {
+                try FileManager.default.removeItem(at: entry.target)
+            }
+        }
+    }
+
+    private func recoverFFmpegPairTransactionIfNeeded() {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: ffmpegPairTransactionURL.path) else { return }
+        let lines = ((try? String(contentsOf: ffmpegPairTransactionURL, encoding: .utf8)) ?? "")
+            .components(separatedBy: .newlines)
+        let hadFF = lines.count > 0 ? lines[0] != "0" : true
+        let hadProbe = lines.count > 1 ? lines[1] != "0" : true
+        try? rollbackFFmpegPairTransaction(hadFF: hadFF, hadProbe: hadProbe)
+        try? fm.removeItem(at: ffmpegPairTransactionURL)
     }
 
     private func stageInSameDirectory(from source: URL, targetDirectory: URL, name: String) throws -> URL {
@@ -487,6 +532,7 @@ public actor ToolManager {
     }
 
     func recoverInterruptedInstallations() {
+        recoverFFmpegPairTransactionIfNeeded()
         let fm = FileManager.default
         let directory = paths.toolsDirectory
         guard let entries = try? fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.contentModificationDateKey], options: []) else { return }

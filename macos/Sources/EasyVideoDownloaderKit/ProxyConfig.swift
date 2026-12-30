@@ -33,6 +33,17 @@ public struct ProxyConfig: Equatable, Sendable {
         ProxySupport.normalized(manualURL)
     }
 
+    public var validationError: String? {
+        guard mode == .manual else { return nil }
+        let normalized = normalizedManualURL
+        if normalized.isEmpty || !ProxySupport.isValid(normalized) {
+            return "手动代理地址无效（端口须为 1–65535），请在「网络设置」中检查代理地址。"
+        }
+        return nil
+    }
+
+    private static let failClosedProxyURL = "http://127.0.0.1:9"
+
     public func resolved(
         for targetURL: URL?,
         systemSettings: [String: Any]? = nil,
@@ -51,6 +62,9 @@ public struct ProxyConfig: Equatable, Sendable {
             config.timeoutIntervalForResource = 600
             return config
         case .manual:
+            if validationError != nil {
+                return Self.failClosedURLSessionConfiguration()
+            }
             return ProxySupport.urlSessionConfiguration(proxy: normalizedManualURL)
         case .direct:
             let config = URLSessionConfiguration.default
@@ -67,8 +81,10 @@ public struct ProxyConfig: Equatable, Sendable {
             let route = systemRoute ?? SystemProxyResolver.fixedRoute(for: nil, settings: nil)
             return ["--proxy", route.ytDlpProxy]
         case .manual:
-            let proxy = normalizedManualURL
-            return ProxySupport.isValid(proxy) && !proxy.isEmpty ? ["--proxy", proxy] : []
+            if validationError != nil {
+                return ["--proxy", Self.failClosedProxyURL]
+            }
+            return ["--proxy", normalizedManualURL]
         case .direct:
             return ["--proxy", ""]
         }
@@ -99,6 +115,13 @@ public struct ProxyConfig: Equatable, Sendable {
                 env["NO_PROXY"] = route.noProxy
             }
         case .manual:
+            if validationError != nil {
+                env["http_proxy"] = Self.failClosedProxyURL
+                env["https_proxy"] = Self.failClosedProxyURL
+                env["HTTP_PROXY"] = Self.failClosedProxyURL
+                env["HTTPS_PROXY"] = Self.failClosedProxyURL
+                break
+            }
             let proxy = normalizedManualURL
             if !proxy.isEmpty, ProxySupport.isValid(proxy), let scheme = URLComponents(string: proxy)?.scheme?.lowercased() {
                 if scheme.hasPrefix("socks") {
@@ -117,6 +140,20 @@ public struct ProxyConfig: Equatable, Sendable {
             env["no_proxy"] = "*"
         }
         return env
+    }
+
+    private static func failClosedURLSessionConfiguration() -> URLSessionConfiguration {
+        let config = URLSessionConfiguration.default
+        config.timeoutIntervalForRequest = 10
+        config.connectionProxyDictionary = [
+            "HTTPEnable": NSNumber(value: 1),
+            "HTTPProxy": "127.0.0.1",
+            "HTTPPort": NSNumber(value: 9),
+            "HTTPSEnable": NSNumber(value: 1),
+            "HTTPSProxy": "127.0.0.1",
+            "HTTPSPort": NSNumber(value: 9),
+        ]
+        return config
     }
 
     private static let proxyEnvironmentKeys = [

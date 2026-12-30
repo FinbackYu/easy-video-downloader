@@ -43,6 +43,7 @@ public struct YtDlpService: Sendable {
 
     public func fetchVideoInfo(urlString rawURL: String, configuration: ToolConfiguration, handle: ProcessHandle? = nil) async throws -> VideoFetchOutcome {
         guard FormatLogic.isValidHTTPURL(rawURL) else { throw VideoFetchError.invalidURL }
+        if let proxyError = configuration.proxy.validationError { throw VideoFetchError.extractionFailed(proxyError) }
         let url = rawURL.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !configuration.ytDlpPath.isEmpty else { throw VideoFetchError.toolMissing("yt-dlp") }
         guard !configuration.ffmpegPath.isEmpty else { throw VideoFetchError.toolMissing("FFmpeg") }
