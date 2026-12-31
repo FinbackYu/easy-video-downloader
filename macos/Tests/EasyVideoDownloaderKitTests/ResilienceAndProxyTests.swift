@@ -352,7 +352,7 @@ final class ResilienceAndProxyTests: XCTestCase {
 
     private func assertCleanToolsDirectory(_ dir: URL) throws {
         let names = try FileManager.default.contentsOfDirectory(atPath: dir.path)
-        let leftovers = names.filter { $0.contains(".staging-") || $0.hasSuffix(".old") }
+        let leftovers = names.filter { $0.contains(".staging-") || $0.hasSuffix(".old") || $0.contains(".old.tmp-") }
         XCTAssertTrue(leftovers.isEmpty, "Unexpected leftover files in tools dir: \(leftovers)")
     }
 
@@ -529,6 +529,82 @@ final class ResilienceAndProxyTests: XCTestCase {
         try await manager.replaceFFmpegPair(stagedFFmpeg: stagedFF, stagedFFprobe: stagedProbe, proxy: .direct)
         XCTAssertFalse(FileManager.default.fileExists(atPath: manager.ffmpegPairTransactionURL.path))
         XCTAssertEqual(try String(contentsOf: ffTarget, encoding: .utf8), fakeFFmpeg(withLame: true, version: "3.0-committed"))
+        try assertCleanToolsDirectory(paths.toolsDirectory)
+    }
+
+    func testConcurrentDistinctSlowPACsRespectTimeout() async throws {
+        let start = Date()
+        let routes = await withTaskGroup(of: (Int, SystemProxyRoute).self) { group -> [SystemProxyRoute] in
+            for i in 0..<6 {
+                group.addTask {
+                    let pacSettings: [String: Any] = [
+                        "ProxyAutoConfigEnable": 1,
+                        "ProxyAutoConfigURLString": "https://multi-slow-pac.example.test/\(i).pac",
+                        "HTTPEnable": 1, "HTTPProxy": "10.0.0.1", "HTTPPort": 3128,
+                        "HTTPSEnable": 1, "HTTPSProxy": "10.0.0.1", "HTTPSPort": 3128,
+                    ]
+                    let script = """
+                    // \(i)-\(UUID().uuidString)
+                    function FindProxyForURL(url, host) {
+                        var t = Date.now();
+                        while (Date.now() - t < 8000) {}
+                        return "PROXY should-never-be-used.test:8080";
+                    }
+                    """
+                    let provider: @Sendable (URL) async throws -> String = { _ in script }
+                    let url = URL(string: "https://distinct-\(i).test/v")!
+                    let route = await SystemProxyResolver.resolve(for: url, settings: pacSettings, pacScriptProvider: provider, pacTimeout: 0.5)
+                    return (i, route)
+                }
+            }
+            var collected: [(Int, SystemProxyRoute)] = []
+            for await item in group { collected.append(item) }
+            return collected.sorted { $0.0 < $1.0 }.map(\.1)
+        }
+        let elapsed = Date().timeIntervalSince(start)
+        XCTAssertEqual(routes.count, 6)
+        for route in routes {
+            XCTAssertEqual(route.ytDlpProxy, "http://10.0.0.1:3128")
+        }
+        XCTAssertLessThan(elapsed, 3.5, "Concurrent slow PAC calls must respect caller timeout without blocking each other: \(elapsed)s")
+    }
+
+    func testInterruptedBackupTempNeverOverwritesIntactTargets() async throws {
+        let root = try makeTempRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let paths = AppPaths(rootDirectory: root)
+        try paths.makeToolsDirectory()
+        let manager = ToolManager(paths: paths)
+
+        let ffTarget = paths.toolsDirectory.appendingPathComponent("ffmpeg")
+        let probeTarget = paths.toolsDirectory.appendingPathComponent("ffprobe")
+        let ytTarget = paths.toolsDirectory.appendingPathComponent("yt-dlp")
+        let v1FF = fakeFFmpeg(withLame: true, version: "5.0-intact")
+        let v1Probe = fakeFFprobe(version: "5.0-intact")
+        let v1Yt = fakeYTDlp(version: "2025.05.05")
+        try writeScript(ffTarget, body: v1FF)
+        try writeScript(probeTarget, body: v1Probe)
+        try writeScript(ytTarget, body: v1Yt)
+
+        // Simulate crash while copying first backup to temp file, before atomic rename to .old:
+        // original targets are untouched, formal .old does not exist yet, only partial .old.tmp-* files exist.
+        try manager.writeFFmpegPairTransactionMarker(hadFF: true, hadProbe: true)
+        let tempFiles = [
+            paths.toolsDirectory.appendingPathComponent(".ffmpeg.old.tmp-crashed1"),
+            paths.toolsDirectory.appendingPathComponent(".ffprobe.old.tmp-crashed2"),
+            paths.toolsDirectory.appendingPathComponent(".yt-dlp.old.tmp-crashed3"),
+        ]
+        for temp in tempFiles {
+            try writeScript(temp, body: "partial-backup-garbage")
+            try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -3600)], ofItemAtPath: temp.path)
+        }
+
+        _ = await manager.detectTools(savedSettings: AppSettings(ffmpegPath: ffTarget.path, ffprobePath: probeTarget.path, ytDlpPath: ytTarget.path))
+
+        XCTAssertEqual(try String(contentsOf: ffTarget, encoding: .utf8), v1FF, "Partial backup temp file must never overwrite intact ffmpeg")
+        XCTAssertEqual(try String(contentsOf: probeTarget, encoding: .utf8), v1Probe)
+        XCTAssertEqual(try String(contentsOf: ytTarget, encoding: .utf8), v1Yt)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: manager.ffmpegPairTransactionURL.path))
         try assertCleanToolsDirectory(paths.toolsDirectory)
     }
 }

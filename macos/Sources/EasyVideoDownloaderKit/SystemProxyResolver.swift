@@ -90,14 +90,14 @@ private final class PACInFlightRegistry: @unchecked Sendable {
     private let lock = NSLock()
     private var tasks: [String: Task<[[String: Any]]?, Never>] = [:]
 
-    func task(for key: String, operation: @escaping @Sendable () -> [[String: Any]]?) -> Task<[[String: Any]]?, Never> {
+    func task(for key: String, operation: @escaping @Sendable () async -> [[String: Any]]?) -> Task<[[String: Any]]?, Never> {
         lock.lock()
         if let existing = tasks[key] {
             lock.unlock()
             return existing
         }
         let created = Task.detached(priority: .utility) { [weak self] () -> [[String: Any]]? in
-            let result = operation()
+            let result = await operation()
             self?.remove(key)
             return result
         }
@@ -196,9 +196,22 @@ public enum SystemProxyResolver {
     private static func runPACScriptTask(script: String, url: URL) -> Task<[[String: Any]]?, Never> {
         let key = "\(script.hashValue)#\(script.count)#\(url.absoluteString)"
         return PACInFlightRegistry.shared.task(for: key) {
-            guard pacWorkerLimiter.wait(timeout: .now()) == .success else { return nil }
-            defer { pacWorkerLimiter.signal() }
-            return runPACScript(script, for: url)
+            await runPACScriptOnGCD(script: script, url: url)
+        }
+    }
+
+    private static func runPACScriptOnGCD(script: String, url: URL) async -> [[String: Any]]? {
+        await withCheckedContinuation { continuation in
+            // Run blocking native PAC evaluation on GCD threads, never on Swift cooperative pool threads,
+            // so the timeout continuation can always run even when the cooperative pool is starved.
+            DispatchQueue.global(qos: .utility).async {
+                guard pacWorkerLimiter.wait(timeout: .now()) == .success else {
+                    continuation.resume(returning: nil)
+                    return
+                }
+                defer { pacWorkerLimiter.signal() }
+                continuation.resume(returning: runPACScript(script, for: url))
+            }
         }
     }
 

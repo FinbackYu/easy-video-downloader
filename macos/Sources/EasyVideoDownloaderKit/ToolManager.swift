@@ -407,7 +407,7 @@ public actor ToolManager {
         let backup = target.appendingPathExtension("old")
         try? FileManager.default.removeItem(at: backup)
         if FileManager.default.fileExists(atPath: target.path) {
-            try FileManager.default.copyItem(at: target, to: backup)
+            try writeAtomicBackup(of: target, to: backup)
         }
 
         do {
@@ -459,8 +459,8 @@ public actor ToolManager {
 
         try writeFFmpegPairTransactionMarker(hadFF: hadFF, hadProbe: hadProbe)
         do {
-            if hadFF { try FileManager.default.copyItem(at: ffTarget, to: ffBackup) }
-            if hadProbe { try FileManager.default.copyItem(at: probeTarget, to: probeBackup) }
+            if hadFF { try writeAtomicBackup(of: ffTarget, to: ffBackup) }
+            if hadProbe { try writeAtomicBackup(of: probeTarget, to: probeBackup) }
             try atomicRename(from: ffStaging, to: ffTarget)
             try atomicRename(from: probeStaging, to: probeTarget)
         } catch {
@@ -515,6 +515,14 @@ public actor ToolManager {
         }
     }
 
+    private func writeAtomicBackup(of target: URL, to backup: URL) throws {
+        let directory = target.deletingLastPathComponent()
+        let tempBackup = directory.appendingPathComponent(".\(backup.lastPathComponent).tmp-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tempBackup) }
+        try FileManager.default.copyItem(at: target, to: tempBackup)
+        try atomicRename(from: tempBackup, to: backup)
+    }
+
     private func atomicRename(from source: URL, to target: URL) throws {
         if Darwin.rename(source.path, target.path) != 0 {
             let code = errno
@@ -550,7 +558,7 @@ public actor ToolManager {
         }
 
         let now = Date()
-        for url in entries where url.lastPathComponent.contains(".staging-") {
+        for url in entries where url.lastPathComponent.contains(".staging-") || url.lastPathComponent.contains(".old.tmp-") {
             let modified = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
             if let date = modified, now.timeIntervalSince(date) < 600 { continue }
             try? fm.removeItem(at: url)
