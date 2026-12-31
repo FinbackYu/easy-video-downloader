@@ -113,11 +113,25 @@ private final class PACInFlightRegistry: @unchecked Sendable {
     }
 }
 
+private final class PACScriptLimiterRegistry: @unchecked Sendable {
+    static let shared = PACScriptLimiterRegistry()
+
+    private let lock = NSLock()
+    private var semaphores: [String: DispatchSemaphore] = [:]
+
+    func semaphore(for script: String) -> DispatchSemaphore {
+        lock.lock()
+        defer { lock.unlock() }
+        if let existing = semaphores[script] { return existing }
+        if semaphores.count >= 32 { semaphores.removeAll(keepingCapacity: true) }
+        let created = DispatchSemaphore(value: 1)
+        semaphores[script] = created
+        return created
+    }
+}
+
 public enum SystemProxyResolver {
     public static let pacEvaluationTimeout: TimeInterval = 5
-
-    // Bounds concurrent native PAC evaluations so pathological non-terminating scripts cannot spawn unbounded threads.
-    private static let pacWorkerLimiter = DispatchSemaphore(value: 2)
 
     public static func liveSettings() -> [String: Any] {
         guard let unmanaged = CFNetworkCopySystemProxySettings() else { return [:] }
@@ -201,15 +215,16 @@ public enum SystemProxyResolver {
     }
 
     private static func runPACScriptOnGCD(script: String, url: URL) async -> [[String: Any]]? {
-        await withCheckedContinuation { continuation in
-            // Run blocking native PAC evaluation on GCD threads, never on Swift cooperative pool threads,
-            // so the timeout continuation can always run even when the cooperative pool is starved.
+        let scriptSemaphore = PACScriptLimiterRegistry.shared.semaphore(for: script)
+        return await withCheckedContinuation { continuation in
+            // Run blocking native PAC evaluation on GCD threads (never on Swift cooperative pool threads),
+            // and bound concurrency per script rather than globally so one stuck script never starves others.
             DispatchQueue.global(qos: .utility).async {
-                guard pacWorkerLimiter.wait(timeout: .now()) == .success else {
+                guard scriptSemaphore.wait(timeout: DispatchTime.now() + 0.5) == .success else {
                     continuation.resume(returning: nil)
                     return
                 }
-                defer { pacWorkerLimiter.signal() }
+                defer { scriptSemaphore.signal() }
                 continuation.resume(returning: runPACScript(script, for: url))
             }
         }

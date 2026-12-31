@@ -569,6 +569,35 @@ final class ResilienceAndProxyTests: XCTestCase {
         XCTAssertLessThan(elapsed, 3.5, "Concurrent slow PAC calls must respect caller timeout without blocking each other: \(elapsed)s")
     }
 
+    func testStuckPACScriptsDoNotStarveUnrelatedPACScript() async throws {
+        let slowSettings: [String: Any] = [
+            "ProxyAutoConfigEnable": 1,
+            "ProxyAutoConfigURLString": "https://starve-slow.example.test/\(UUID().uuidString).pac",
+            "HTTPEnable": 1, "HTTPProxy": "10.0.0.1", "HTTPPort": 3128,
+            "HTTPSEnable": 1, "HTTPSProxy": "10.0.0.1", "HTTPSPort": 3128,
+        ]
+        await withTaskGroup(of: Void.self) { group in
+            for i in 0..<2 {
+                group.addTask {
+                    let script = "// starve-\(i)-\(UUID().uuidString)\nfunction FindProxyForURL(u,h){ var t=Date.now(); while(Date.now()-t<8000){} return 'PROXY never-used.test:1'; }"
+                    let provider: @Sendable (URL) async throws -> String = { _ in script }
+                    _ = await SystemProxyResolver.resolve(for: URL(string: "https://starve-\(i).test/")!, settings: slowSettings, pacScriptProvider: provider, pacTimeout: 0.5)
+                }
+            }
+        }
+
+        let healthySettings: [String: Any] = [
+            "ProxyAutoConfigEnable": 1,
+            "ProxyAutoConfigURLString": "https://healthy-pac.example.test/\(UUID().uuidString).pac",
+            "HTTPEnable": 1, "HTTPProxy": "10.0.0.1", "HTTPPort": 3128,
+        ]
+        let healthyProvider: @Sendable (URL) async throws -> String = { _ in
+            "function FindProxyForURL(u,h){ return 'PROXY healthy-proxy.test:8080'; }"
+        }
+        let route = await SystemProxyResolver.resolve(for: URL(string: "https://www.youtube.com/watch?v=x")!, settings: healthySettings, pacScriptProvider: healthyProvider)
+        XCTAssertEqual(route.ytDlpProxy, "http://healthy-proxy.test:8080", "A stuck script's leftover background worker must never block an unrelated PAC script")
+    }
+
     func testInterruptedBackupTempNeverOverwritesIntactTargets() async throws {
         let root = try makeTempRoot()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -599,7 +628,7 @@ final class ResilienceAndProxyTests: XCTestCase {
             try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -3600)], ofItemAtPath: temp.path)
         }
 
-        _ = await manager.detectTools(savedSettings: AppSettings(ffmpegPath: ffTarget.path, ffprobePath: probeTarget.path, ytDlpPath: ytTarget.path))
+        _ = await manager.detectTools(savedSettings: AppSettings(ytDlpPath: ytTarget.path, ffmpegPath: ffTarget.path, ffprobePath: probeTarget.path))
 
         XCTAssertEqual(try String(contentsOf: ffTarget, encoding: .utf8), v1FF, "Partial backup temp file must never overwrite intact ffmpeg")
         XCTAssertEqual(try String(contentsOf: probeTarget, encoding: .utf8), v1Probe)
