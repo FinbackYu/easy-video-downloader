@@ -8,6 +8,8 @@ Paste a video link, pick a quality, and select **Download**. The app installs th
 
 ## Features
 
+> Feature scope: the list below describes the Windows app (window features are noted in the sections below; the terminal version is a subset). The macOS SwiftUI app currently focuses on single-video downloads, quality presets, exact formats and three proxy modes — see [macOS native app](#macos-native-app).
+
 - A normal window: paste a link, see the video, choose a quality, download
 - Simple choices such as **1080p MP4** and **Audio only (MP3)**, with exact formats for those who want them
 - Playlists, channels and several links at once, in a download queue
@@ -243,7 +245,7 @@ Settings are stored in `~/Library/Application Support/EasyVideoDownloader/settin
 
 macOS limitations:
 
-- Like the Windows version, browser-cookie/account-login workflows and DRM-protected media are not supported.
+- Browser-cookie/account sign-in workflows (such as the Windows app's Bilibili sign-in or Firefox/cookies-file sign-in) and DRM-protected media are not supported on macOS.
 - Live streams that are still running are declined with a notice. Playlist links show a notice and use only the first video.
 - Lookup, download and setup tasks share one activity slot at a time.
 
