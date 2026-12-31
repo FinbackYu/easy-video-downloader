@@ -563,6 +563,24 @@ function Get-UserConfigurationArguments {
     return @()
 }
 
+function Get-ProxyArguments {
+    param([Parameter(Mandatory = $true)]$Configuration)
+
+    # Set by the window. Without it, yt-dlp follows the Windows settings. The
+    # value is joined with "=", because Windows PowerShell drops empty arguments
+    # and an empty proxy means "connect directly".
+    $argument = Get-PropertyValue $Configuration 'ProxyArgument'
+    if ($argument) { return @($argument) }
+    return @()
+}
+
+function Get-SignInArguments {
+    param([Parameter(Mandatory = $true)]$Configuration)
+
+    # Set by the window when the user chose to use an account.
+    return @(Get-PropertyValue $Configuration 'SignInArguments' | Where-Object { $_ })
+}
+
 function Install-Tools {
     $defaultDirectory = Join-Path $script:ConfigDirectory 'tools'
     Write-Host ''
@@ -784,6 +802,8 @@ function Invoke-YtDlpInformation {
         '--ffmpeg-location', $ffmpegDirectory
     )
     $arguments += $PlaylistArguments
+    $arguments += @(Get-ProxyArguments $Configuration)
+    $arguments += @(Get-SignInArguments $Configuration)
     $arguments += @(Get-JavaScriptRuntimeArguments $Configuration)
     $arguments += @('--', $Url)
 
@@ -1099,13 +1119,17 @@ function Get-DownloadArguments {
         [Parameter(Mandatory = $true)]$Configuration,
         [Parameter(Mandatory = $true)][string]$Url,
         [Parameter(Mandatory = $true)]$FormatChoice,
-        [switch]$AllParts
+        [switch]$AllParts,
+
+        # Which video to take from a page or playlist with several.
+        [int]$Index = 1,
+        [string]$NameSuffix = ''
     )
 
     $ffmpegDirectory = Remove-TrailingSeparator (Split-Path -Parent $Configuration.FfmpegPath)
     # Settings saved by older versions may still end with a backslash.
     $downloadDirectory = Remove-TrailingSeparator $Configuration.DownloadDirectory
-    $outputTemplate = '%(title).180B [%(id)s].%(ext)s'
+    $outputTemplate = '%(title).180B [%(id)s]' + $NameSuffix + '.%(ext)s'
     $arguments = @(Get-UserConfigurationArguments $Configuration)
     $arguments += @(
         '--no-playlist',
@@ -1115,9 +1139,11 @@ function Get-DownloadArguments {
         '--output', $outputTemplate,
         '--format', $FormatChoice.Selector
     )
+    $arguments += @(Get-ProxyArguments $Configuration)
+    $arguments += @(Get-SignInArguments $Configuration)
     if (-not $AllParts) {
         # Guarantees that a playlist link never downloads more than one video.
-        $arguments += @('--playlist-items', '1')
+        $arguments += @('--playlist-items', [string]$Index)
     }
     $arguments += @(Get-JavaScriptRuntimeArguments $Configuration)
     $arguments += @('--', $Url)
